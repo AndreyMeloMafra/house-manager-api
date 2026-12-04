@@ -1,0 +1,178 @@
+package br.com.housemanager.member
+
+import java.util.concurrent.Executors
+
+import br.com.housemanager.HouseManagerApplication
+import org.springframework.beans.factory.annotation.Autowired
+import org.springframework.boot.test.context.SpringBootTest
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc
+import org.springframework.jdbc.core.simple.JdbcClient
+import org.springframework.security.oauth2.client.registration.ClientRegistrationRepository
+import org.springframework.test.context.DynamicPropertyRegistry
+import org.springframework.test.context.DynamicPropertySource
+import org.springframework.test.context.bean.override.convention.TestBean
+import org.springframework.test.web.servlet.MockMvc
+import org.testcontainers.postgresql.PostgreSQLContainer
+import spock.lang.Specification
+import tools.jackson.databind.json.JsonMapper
+
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.oidcLogin
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post
+
+@SpringBootTest(classes = HouseManagerApplication)
+@AutoConfigureMockMvc
+class InvitationSpec extends Specification {
+    static final JsonMapper JSON = JsonMapper.builder().build()
+    static PostgreSQLContainer postgres
+
+    @Autowired MockMvc mvc
+    @Autowired JdbcClient jdbc
+
+    @TestBean(name = 'clientRegistrationRepository', methodName = 'stubRegistrations')
+    ClientRegistrationRepository registrations
+
+    @TestBean(methodName = 'stubMailer')
+    InvitationMailer invitationMailer
+
+    static ClientRegistrationRepository stubRegistrations() {
+        return { registrationId -> null } as ClientRegistrationRepository
+    }
+
+    static InvitationMailer stubMailer() {
+        return new InvitationMailer('', 587, '', '', true, '', 'http://localhost:8081/') {
+            @Override
+            void send(String recipient, String name, UUID id) {
+                if (recipient.startsWith('falha+')) throw InvitationProblem.delivery()
+                assert name == 'Casa teste'
+                assert id != null
+            }
+        }
+    }
+
+    @DynamicPropertySource
+    static void database(DynamicPropertyRegistry registry) {
+        def url = System.getenv('HOUSE_TEST_JDBC_URL')
+        if (url) {
+            registry.add('spring.datasource.url', { url })
+            registry.add('spring.datasource.username', { System.getenv('HOUSE_TEST_DB_USER') })
+            registry.add('spring.datasource.password', { System.getenv('HOUSE_TEST_DB_PASSWORD') })
+        } else {
+            postgres = new PostgreSQLContainer('postgres:17-alpine')
+            postgres.start()
+            registry.add('spring.datasource.url', postgres::getJdbcUrl)
+            registry.add('spring.datasource.username', postgres::getUsername)
+            registry.add('spring.datasource.password', postgres::getPassword)
+        }
+    }
+
+    def cleanupSpec() { postgres?.close() }
+
+    def 'envia convite de sete dias e aceita uma vez pela conta com e-mail verificado'() {
+        given:
+        def owner = account('criador')
+        def guest = account('convidado')
+        def id = house(owner)
+
+        when:
+        def response = invite(owner, id, guest.toUpperCase(Locale.ROOT), 'VISITOR')
+        def issued = body(response)
+        def inviteId = issued.get('id').asText()
+
+        then:
+        response.status == 201
+        issued.get('status').asText() == 'PENDING'
+        def expiresAt = java.time.OffsetDateTime.parse(issued.get('expiresAt').asText())
+        expiresAt.isAfter(java.time.OffsetDateTime.now().plusDays(7).minusMinutes(1))
+        request(get('/api/v1/houses'), guest).status == 200
+        body(request(get('/api/v1/houses'), guest)).isEmpty()
+        request(get('/api/v1/invitations/{id}', inviteId), account('terceiro')).status == 403
+        request(get('/api/v1/invitations/{id}', inviteId), guest, false).status == 403
+        body(request(get('/api/v1/invitations/{id}', inviteId), guest)).get('houseName').asText() == 'Casa teste'
+        invite(owner, id, guest, 'RESIDENT').status == 409
+
+        when:
+        def pool = Executors.newFixedThreadPool(2)
+        def action = "/api/v1/invitations/${inviteId}/accept"
+        def a = pool.submit({ request(post(action).with(csrf().asHeader()), guest) } as java.util.concurrent.Callable)
+        def b = pool.submit({ request(post(action).with(csrf().asHeader()), guest) } as java.util.concurrent.Callable)
+        def accepted = a.get()
+        def repeated = b.get()
+
+        then:
+        accepted.status == 200
+        repeated.status == 200
+        body(accepted) == body(repeated)
+        body(accepted).get('role').asText() == 'VISITOR'
+        body(request(get('/api/v1/houses'), guest)).get(0).get('id').asText() == id
+        body(request(get('/api/v1/houses/{id}/members', id), owner)).size() == 2
+        invite(owner, id, guest, 'RESIDENT').status == 409
+        invite(guest, id, account('sem-permissao'), 'RESIDENT').status == 403
+
+        cleanup:
+        pool?.shutdownNow()
+    }
+
+    def 'recusa, expira e remove convites pendentes junto da casa'() {
+        given:
+        def owner = account('criador')
+        def guest = account('convidado')
+        def id = house(owner)
+        def declined = body(invite(owner, id, guest, 'CHILD_RESIDENT')).get('id').asText()
+
+        expect:
+        request(post('/api/v1/invitations/{id}/decline', declined).with(csrf().asHeader()), guest).status == 204
+        request(post('/api/v1/invitations/{id}/accept', declined).with(csrf().asHeader()), guest).status == 409
+
+        when:
+        def expired = body(invite(owner, id, guest, 'CHILD_RESIDENT')).get('id').asText()
+        jdbc.sql("UPDATE house_invitation SET expires_at = now() - interval '1 day' WHERE id = :id")
+            .param('id', UUID.fromString(expired)).update()
+
+        then:
+        request(get('/api/v1/invitations/{id}', expired), guest).status == 409
+        invite(owner, id, guest, 'CHILD_RESIDENT').status == 201
+        request(delete('/api/v1/houses/{id}', id).with(csrf().asHeader()), owner).status == 204
+        request(get('/api/v1/invitations/{id}', expired), guest).status == 404
+    }
+
+    def 'recusa e-mail e papel inválidos e reverte o convite quando SMTP falha'() {
+        given:
+        def owner = account('criador')
+        def id = house(owner)
+        def address = account('falha')
+
+        expect:
+        invite(owner, id, 'invalido', 'RESIDENT').status == 400
+        invite(owner, id, account('qualquer'), 'CREATOR_RESIDENT').status == 400
+        invite(owner, id, address, 'RESIDENT').status == 500
+        invite(owner, id, address, 'RESIDENT').status == 500
+    }
+
+    private String house(String owner) {
+        def response = request(post('/api/v1/houses').with(csrf().asHeader()).contentType('application/json')
+            .content('{"name":"Casa teste"}'), owner)
+        assert response.status == 201
+        body(response).get('id').asText()
+    }
+
+    private def invite(String owner, String id, String email, String role) {
+        request(post('/api/v1/houses/{id}/invitations', id).with(csrf().asHeader()).contentType('application/json')
+            .content(JSON.writeValueAsString([recipientEmail: email, role: role])), owner)
+    }
+
+    private def request(builder, String email, boolean verified = true) {
+        mvc.perform(builder.with(oidcLogin().idToken {
+            it.issuer('https://issuer.example').subject(email).claim('email', email)
+                .claim('email_verified', verified).claim('name', 'Conta de teste')
+        })).andReturn().response
+    }
+
+    private static def body(response) {
+        JSON.readTree(response.contentAsByteArray)
+    }
+
+    private static String account(String role) { role + '+' + UUID.randomUUID() + '@example.test' }
+}
