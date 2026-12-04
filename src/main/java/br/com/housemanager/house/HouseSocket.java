@@ -14,6 +14,7 @@ import br.com.housemanager.shopping.ShoppingItemUpdated;
 import br.com.housemanager.finance.ExpenseChanged;
 import br.com.housemanager.finance.IncomeChanged;
 import br.com.housemanager.calendar.CalendarChanged;
+import br.com.housemanager.meal.MealPlanChanged;
 import br.com.housemanager.maintenance.MaintenanceRegistered;
 import br.com.housemanager.task.TaskChanged;
 import br.com.housemanager.task.TaskCreated;
@@ -191,6 +192,12 @@ class HouseSocket extends TextWebSocketHandler implements HandshakeInterceptor {
     public void maintenanceRegistered(MaintenanceRegistered event) {
         sendToSubscribers(event.houseId(), Map.of("type", "invalidate", "eventId", event.id(),
                 "houseId", event.houseId(), "eventType", event.eventType(), "resourceId", event.caseId()));
+    }
+
+    @TransactionalEventListener
+    public void mealPlanChanged(MealPlanChanged event) {
+        sendToSubscribers(event.houseId(), Map.of("type", "invalidate", "eventId", UUID.randomUUID(),
+                "houseId", event.houseId(), "eventType", "meal.plan.changed"));
     }
 
     @TransactionalEventListener

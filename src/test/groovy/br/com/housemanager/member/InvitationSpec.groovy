@@ -1451,6 +1451,63 @@ class InvitationSpec extends Specification {
         body(request(get(events, id).param('weekStart','2026-11-30'), guest)).size() == 0
     }
 
+    def 'mantém um plano por posição, compartilha a consulta e permite deixar a refeição em aberto'() {
+        given:
+        def owner = account('criador')
+        def resident = account('morador')
+        def child = account('crianca')
+        def guest = account('visitante')
+        def id = house(owner)
+        def other = house(owner)
+        join(owner, id, resident, 'RESIDENT')
+        join(owner, id, child, 'CHILD_RESIDENT')
+        join(owner, id, guest, 'VISITOR')
+        def path = '/api/v1/houses/{id}/meal-plan'
+        def slot = path + '/{date}/{type}'
+        def day = '2026-12-04'
+
+        expect:
+        body(request(get(path, id).param('weekStart', '2026-11-30'), guest)).isEmpty()
+        calendar(put(slot, id, day, 'LUNCH'), child, [description: 'Teste']).status == 403
+        calendar(put(slot, id, day, 'LUNCH'), guest, [description: 'Teste']).status == 403
+        request(get(path, other).param('weekStart', '2026-11-30'), guest).status == 404
+        request(get(path, id).param('weekStart', '2026-12-01'), owner).status == 400
+        calendar(put(slot, id, day, 'BRUNCH'), owner, [description: 'Teste']).status == 400
+        calendar(put(slot, id, '2026-02-30', 'LUNCH'), owner, [description: 'Teste']).status == 400
+        calendar(put(slot, id, day, 'LUNCH'), owner, [:]).status == 400
+        calendar(put(slot, id, day, 'LUNCH'), owner, [description: 22]).status == 400
+
+        when:
+        def first = calendar(put(slot, id, day, 'LUNCH'), owner, [description: '  Arroz e feijão  '])
+        def repeated = calendar(put(slot, id, day, 'LUNCH'), owner, [description: 'Arroz e feijão'])
+        def following = calendar(put(slot, id, '2026-12-07', 'DINNER'), resident, [description: 'Sopa'])
+
+        then:
+        first.status == 200
+        body(first).description.asText() == 'Arroz e feijão'
+        body(repeated) == body(first)
+        following.status == 200
+        [resident, child, guest].every { actor ->
+            def result = request(get(path, id).param('weekStart', '2026-11-30'), actor)
+            body(result).size() == 1 && body(result).get(0) == body(first)
+        }
+        body(request(get(path, id).param('weekStart', '2026-12-07'), owner)).get(0) == body(following)
+        body(request(get(path, other).param('weekStart', '2026-11-30'), owner)).isEmpty()
+
+        when:
+        def cleared = calendar(put(slot, id, day, 'LUNCH'), resident, [description: null])
+        def week = request(get(path, id).param('weekStart', '2026-11-30'), guest)
+
+        then:
+        cleared.status == 200
+        body(cleared).path('description').isNull()
+        body(week).size() == 1
+        body(week).get(0) == body(cleared)
+        week.getHeader('X-House-Time-Zone') == 'America/Fortaleza'
+        jdbc.sql('SELECT count(*) FROM shopping_item WHERE house_id = :id')
+                .param('id', UUID.fromString(id)).query(Long).single() == 0
+    }
+
     private def calendar(builder, String actor, Map data) {
         request(builder.with(csrf().asHeader()).contentType('application/json').content(JSON.writeValueAsString(data)), actor)
     }
