@@ -1128,6 +1128,63 @@ class InvitationSpec extends Specification {
         request(builder, actor)
     }
 
+    def 'registra manutenção aberta, valida vínculos e preserva a ocorrência ao remover o responsável'() {
+        given:
+        def owner = account('criador')
+        def child = account('crianca')
+        def guest = account('visitante')
+        def id = house(owner)
+        def other = house(owner)
+        def childId = join(owner, id, child, 'CHILD_RESIDENT')
+        def guestId = join(owner, id, guest, 'VISITOR')
+        def path = '/api/v1/houses/{id}/maintenance-cases'
+
+        when:
+        def minimal = maintenance(child, id, [title: '  Verificar vazamento  '])
+        def detail = maintenance(owner, id, [title: 'Pia', description: 'Gotejamento', location: 'Banheiro',
+                responsibleId: childId, plannedOn: '2027-01-11'])
+        def first = body(minimal)
+        def full = body(detail)
+
+        then:
+        minimal.status == 201
+        detail.status == 201
+        first.title.asText() == 'Verificar vazamento'
+        first.status.asText() == 'OPEN'
+        first.createdAt.asText()
+        !first.has('responsibleId')
+        full.status.asText() == 'OPEN'
+        full.description.asText() == 'Gotejamento'
+        full.location.asText() == 'Banheiro'
+        full.responsibleId.asText() == childId
+        full.plannedOn.asText() == '2027-01-11'
+        body(request(get(path, id), guest)).size() == 2
+        request(get(path, other), guest).status == 404
+        body(request(get(path, other), owner)).size() == 0
+        maintenance(guest, id, [title: 'Bloqueada']).status == 403
+        maintenance(child, other, [title: 'Outra casa']).status == 404
+        maintenance(owner, id, [title: '  ']).status == 400
+        maintenance(owner, id, [title: 'Data inválida', plannedOn: '2027-02-30']).status == 400
+        maintenance(owner, id, [title: 'Visitante', responsibleId: guestId]).status == 400
+        maintenance(owner, id, [title: 'Sem vínculo', responsibleId: UUID.randomUUID().toString()]).status == 400
+        jdbc.sql('SELECT count(*) FROM maintenance_outbox WHERE case_id = :id')
+                .param('id', UUID.fromString(full.id.asText())).query(Long).single() == 1
+
+        when:
+        def removed = remove(owner, id, childId)
+        def remaining = body(request(get(path, id), guest))
+
+        then:
+        removed.status == 204
+        remaining.size() == 2
+        !remaining.find { it.id.asText() == full.id.asText() }.has('responsibleId')
+    }
+
+    private def maintenance(String actor, String houseId, Map data) {
+        request(post('/api/v1/houses/{id}/maintenance-cases', houseId).with(csrf().asHeader())
+                .contentType('application/json').content(JSON.writeValueAsString(data)), actor)
+    }
+
     private String house(String owner) {
         def response = request(post('/api/v1/houses').with(csrf().asHeader()).contentType('application/json')
             .content('{"name":"Casa teste"}'), owner)

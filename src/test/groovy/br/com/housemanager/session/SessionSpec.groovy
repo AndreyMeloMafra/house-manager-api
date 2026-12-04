@@ -22,7 +22,8 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
     'spring.flyway.enabled=false',
     'app.web.enabled=true',
     'app.houses.outbox-enabled=false',
-    'app.shopping.scheduler-enabled=false'
+    'app.shopping.scheduler-enabled=false',
+    'app.maintenance.outbox-enabled=false'
 ])
 @AutoConfigureMockMvc
 class SessionSpec extends Specification {

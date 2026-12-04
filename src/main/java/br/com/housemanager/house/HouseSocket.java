@@ -13,6 +13,7 @@ import br.com.housemanager.shopping.ShoppingItemInvalidated;
 import br.com.housemanager.shopping.ShoppingItemUpdated;
 import br.com.housemanager.finance.ExpenseChanged;
 import br.com.housemanager.finance.IncomeChanged;
+import br.com.housemanager.maintenance.MaintenanceRegistered;
 import br.com.housemanager.task.TaskChanged;
 import br.com.housemanager.task.TaskCreated;
 import org.springframework.context.event.EventListener;
@@ -183,6 +184,12 @@ class HouseSocket extends TextWebSocketHandler implements HandshakeInterceptor {
     public void financeIncomeChanged(IncomeChanged event) {
         sendToSubscribers(event.houseId(), Map.of("type", "invalidate", "eventId", UUID.randomUUID(),
                 "houseId", event.houseId(), "eventType", "finance.income.changed", "month", event.month()), true);
+    }
+
+    @EventListener
+    public void maintenanceRegistered(MaintenanceRegistered event) {
+        sendToSubscribers(event.houseId(), Map.of("type", "invalidate", "eventId", event.id(),
+                "houseId", event.houseId(), "eventType", "maintenance.case.created", "resourceId", event.caseId()));
     }
 
     private void sendToSubscribers(UUID houseId, Map<String, Object> data) {
