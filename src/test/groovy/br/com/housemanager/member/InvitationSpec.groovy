@@ -1337,6 +1337,66 @@ class InvitationSpec extends Specification {
         body(request(get(path, id).param('weekStart', '2026-11-30'), adult)).size() == 0
     }
 
+    def 'gera repetições no fuso da casa e cancela somente a ocorrência escolhida'() {
+        given:
+        def owner = account('criador')
+        def adult = account('morador')
+        def guest = account('visitante')
+        def id = house(owner)
+        join(owner, id, adult, 'RESIDENT')
+        join(owner, id, guest, 'VISITOR')
+        jdbc.sql("UPDATE house SET time_zone = 'America/New_York' WHERE id = :id")
+                .param('id', UUID.fromString(id)).update()
+        def path = '/api/v1/houses/{id}/calendar/events'
+        def weekly = [title: 'Reunião semanal', visibility: 'HOUSEHOLD',
+                startsAt: '2027-03-07T15:00:00Z', endsAt: '2027-03-07T16:00:00Z',
+                recurrence: [frequency: 'WEEKLY', until: '2027-03-21']]
+
+        when:
+        def created = calendar(post(path, id), owner, weekly)
+        def firstId = body(created).id.asText()
+        def next = body(request(get(path, id).param('weekStart', '2027-03-08'), guest)).get(0)
+        def nextId = next.id.asText()
+        def selected = path + '/{eventId}'
+
+        then:
+        created.status == 201
+        body(created).status.asText() == 'SCHEDULED'
+        body(created).recurrenceFrequency.asText() == 'WEEKLY'
+        nextId != firstId
+        java.time.OffsetDateTime.parse(next.startsAt.asText()).toInstant().toString() == '2027-03-14T14:00:00Z'
+        calendar(patch(selected, id, nextId), adult, [status: 'CANCELLED']).status == 403
+        calendar(patch(selected, id, nextId), owner, [status: 'SCHEDULED']).status == 400
+        calendar(post(path, id), owner, weekly + [recurrence: [frequency: 'DAILY', until: '2029-03-07']]).status == 400
+        calendar(post(path, id), owner, weekly + [recurrence: [frequency: 'WEEKLY', until: '2027-03-08']]).status == 400
+
+        when:
+        def cancelled = calendar(patch(selected, id, nextId), owner, [status: 'CANCELLED'])
+        def repeated = calendar(patch(selected, id, nextId), owner, [status: 'CANCELLED'])
+
+        then:
+        cancelled.status == 200
+        body(cancelled).status.asText() == 'CANCELLED'
+        body(repeated) == body(cancelled)
+        body(request(get(path, id).param('weekStart', '2027-03-08'), guest)).get(0) == body(cancelled)
+        body(request(get(path, id).param('weekStart', '2027-03-15'), guest)).get(0).status.asText() == 'SCHEDULED'
+        body(request(get(path, id).param('weekStart', '2027-03-22'), guest)).size() == 0
+
+        when:
+        def monthly = calendar(post(path, id), owner, [title: 'Mensal', startsAt: '2027-01-31T15:00:00Z',
+                endsAt: '2027-01-31T16:00:00Z', recurrence: [frequency: 'MONTHLY', until: '2027-03-31']])
+        def february = body(request(get(path, id).param('weekStart', '2027-02-22'), owner)).get(0)
+        def march = body(request(get(path, id).param('weekStart', '2027-03-29'), owner)).get(0)
+        def privateId = body(monthly).id.asText()
+
+        then:
+        monthly.status == 201
+        february.startsAt.asText().startsWith('2027-02-28')
+        march.startsAt.asText().startsWith('2027-03-31')
+        calendar(patch(selected, id, privateId), owner, [status: 'CANCELLED']).status == 200
+        body(request(get(path, id).param('weekStart', '2027-01-25'), guest)).size() == 0
+    }
+
     private def calendar(builder, String actor, Map data) {
         request(builder.with(csrf().asHeader()).contentType('application/json').content(JSON.writeValueAsString(data)), actor)
     }

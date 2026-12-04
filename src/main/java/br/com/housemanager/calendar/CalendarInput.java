@@ -11,15 +11,16 @@ import java.util.UUID;
 
 import tools.jackson.databind.JsonNode;
 
-record CalendarInput(String title, String kind, String visibility, boolean allDay, OffsetDateTime startsAt,
+record CalendarInput(String title, String kind, String visibility, String status, boolean allDay, OffsetDateTime startsAt,
         OffsetDateTime endsAt, LocalDate startsOn, LocalDate endsOnExclusive, List<UUID> participantIds) {
     private static final Set<String> COMMON = Set.of("title", "kind", "visibility", "participantIds", "startsAt", "endsAt");
-    private static final Set<String> DAY_FIELDS = Set.of("allDay", "startsOn", "endsOnExclusive");
+    private static final Set<String> PATCH_FIELDS = Set.of("allDay", "startsOn", "endsOnExclusive", "status");
 
     static CalendarInput parse(JsonNode body, CalendarService.Event current) {
         boolean editing = current != null;
         if (body == null || !body.isObject() || body.isEmpty() || body.properties().stream().anyMatch(field ->
-                !COMMON.contains(field.getKey()) && !(editing && DAY_FIELDS.contains(field.getKey())))) {
+                !COMMON.contains(field.getKey()) && !(editing && PATCH_FIELDS.contains(field.getKey()))
+                        && !(!editing && field.getKey().equals("recurrence")))) {
             throw CalendarProblem.invalid("Confira os campos enviados para o compromisso.");
         }
         String title = text(body, "title", editing ? current.title() : null);
@@ -27,6 +28,10 @@ record CalendarInput(String title, String kind, String visibility, boolean allDa
         String visibility = text(body, "visibility", editing ? current.visibility() : "PERSONAL");
         if (title == null || !Set.of("PERSONAL", "HOUSEHOLD").contains(visibility)) {
             throw CalendarProblem.invalid("Informe o título e uma visibilidade válida.");
+        }
+        String status = text(body, "status", editing ? current.status() : "SCHEDULED");
+        if (body.has("status") && !status.equals("CANCELLED")) {
+            throw CalendarProblem.invalid("Informe um estado de cancelamento válido.");
         }
         boolean allDay = editing && current.allDay();
         if (body.has("allDay")) {
@@ -41,14 +46,14 @@ record CalendarInput(String title, String kind, String visibility, boolean allDa
             if (start == null || end == null || !end.isAfter(start) || body.has("startsAt") || body.has("endsAt")) {
                 throw CalendarProblem.invalid("O fim do compromisso deve ser posterior ao início.");
             }
-            return new CalendarInput(title, kind, visibility, true, null, null, start, end, participants);
+            return new CalendarInput(title, kind, visibility, status, true, null, null, start, end, participants);
         }
         OffsetDateTime start = time(text(body, "startsAt", editing ? format(current.startsAt()) : null));
         OffsetDateTime end = time(text(body, "endsAt", editing ? format(current.endsAt()) : null));
         if (start == null || end == null || !end.isAfter(start) || body.has("startsOn") || body.has("endsOnExclusive")) {
             throw CalendarProblem.invalid("O fim do compromisso deve ser posterior ao início.");
         }
-        return new CalendarInput(title, kind, visibility, false, start, end, null, null, participants);
+        return new CalendarInput(title, kind, visibility, status, false, start, end, null, null, participants);
     }
 
     private static String text(JsonNode body, String key, String fallback) {

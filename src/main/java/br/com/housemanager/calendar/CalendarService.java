@@ -59,15 +59,25 @@ class CalendarService {
     public Event create(OidcUser principal, UUID house, JsonNode body) {
         UUID actor = authorizeWrite(principal, house);
         var input = CalendarInput.parse(body, null);
+        CalendarRecurrence recurrence = CalendarRecurrence.parse(body.path("recurrence"));
+        List<CalendarInput> occurrences = recurrence == null ? List.of(input)
+                : recurrence.occurrences(input, ZoneId.of(membership(house, actor).timeZone()));
+        String frequency = recurrence == null ? null : recurrence.frequency().name();
+        UUID first = insert(house, actor, occurrences.getFirst(), frequency);
+        for (var occurrence : occurrences.subList(1, occurrences.size())) insert(house, actor, occurrence, frequency);
+        changed(house, actor, input.visibility(), input.visibility());
+        return find(house, first);
+    }
+
+    private UUID insert(UUID house, UUID actor, CalendarInput input, String frequency) {
         UUID id = UUID.randomUUID();
         write(jdbc.sql("""
-                INSERT INTO calendar_event (id, house_id, created_by, title, kind, visibility,
-                    all_day, starts_at, ends_at, starts_on, ends_on_exclusive)
-                VALUES (:id, :house, :actor, :title, :kind, :visibility, :allDay, :start, :end, :startDay, :endDay)
-                """).param("actor", actor), house, id, input);
+                INSERT INTO calendar_event (id, house_id, created_by, title, kind, visibility, status,
+                    all_day, starts_at, ends_at, starts_on, ends_on_exclusive, recurrence_frequency)
+                VALUES (:id, :house, :actor, :title, :kind, :visibility, :status, :allDay, :start, :end, :startDay, :endDay, :frequency)
+                """).param("actor", actor).param("frequency", frequency), house, id, input);
         replaceParticipants(house, id, input.participantIds());
-        changed(house, actor, input.visibility(), input.visibility());
-        return find(house, id);
+        return id;
     }
 
     @Transactional
@@ -75,8 +85,9 @@ class CalendarService {
         UUID actor = authorizeWrite(principal, house);
         Event current = owned(house, id, actor);
         var input = CalendarInput.parse(body, current);
+        if (body.size() == 1 && body.has("status") && current.status().equals(input.status())) return current;
         write(jdbc.sql("""
-                UPDATE calendar_event SET title = :title, kind = :kind, visibility = :visibility, all_day = :allDay,
+                UPDATE calendar_event SET title = :title, kind = :kind, visibility = :visibility, status = :status, all_day = :allDay,
                     starts_at = :start, ends_at = :end, starts_on = :startDay, ends_on_exclusive = :endDay
                 WHERE house_id = :house AND id = :id
                 """), house, id, input);
@@ -127,7 +138,7 @@ class CalendarService {
 
     private void write(JdbcClient.StatementSpec sql, UUID house, UUID id, CalendarInput input) {
         sql.param("house", house).param("id", id).param("title", input.title()).param("kind", input.kind())
-                .param("visibility", input.visibility()).param("allDay", input.allDay())
+                .param("visibility", input.visibility()).param("status", input.status()).param("allDay", input.allDay())
                 .param("start", input.startsAt()).param("end", input.endsAt())
                 .param("startDay", input.startsOn()).param("endDay", input.endsOnExclusive()).update();
     }
@@ -151,17 +162,17 @@ class CalendarService {
         List<UUID> participants = Arrays.stream((Object[]) row.getArray("participant_ids").getArray())
                 .map(value -> UUID.fromString(value.toString())).toList();
         return new Event(row.getObject("id", UUID.class), row.getString("title"), row.getString("kind"),
-                row.getString("visibility"), row.getBoolean("all_day"), row.getObject("starts_at", OffsetDateTime.class),
+                row.getString("visibility"), row.getString("status"), row.getBoolean("all_day"), row.getObject("starts_at", OffsetDateTime.class),
                 row.getObject("ends_at", OffsetDateTime.class), row.getObject("starts_on", LocalDate.class),
                 row.getObject("ends_on_exclusive", LocalDate.class), participants, row.getObject("created_by", UUID.class),
-                row.getString("source"));
+                row.getString("source"), row.getString("recurrence_frequency"));
     }
 
     record Membership(String role, String timeZone) {}
     record Week(String timeZone, List<Event> events) {}
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
-    record Event(UUID id, String title, String kind, String visibility, boolean allDay, OffsetDateTime startsAt,
+    record Event(UUID id, String title, String kind, String visibility, String status, boolean allDay, OffsetDateTime startsAt,
             OffsetDateTime endsAt, LocalDate startsOn, LocalDate endsOnExclusive, List<UUID> participantIds,
-            UUID createdBy, String source) {}
+            UUID createdBy, String source, String recurrenceFrequency) {}
 }
