@@ -1,5 +1,6 @@
 package br.com.housemanager.house
 
+import br.com.housemanager.calendar.CalendarChanged
 import br.com.housemanager.member.MemberRemoved
 import br.com.housemanager.member.MemberRoleChanged
 import org.springframework.http.server.ServletServerHttpRequest
@@ -106,6 +107,21 @@ class HouseSocketSpec extends Specification {
         received.size() == 1
         received[0].get('eventType').asText() == 'house.deleted'
         received[0].get('eventId').asText() == id.toString()
+    }
+
+    def 'entrega invalidação da agenda pessoal apenas ao proprietário'() {
+        given:
+        connect()
+        command('subscribe')
+
+        when:
+        handler.calendarChanged(new CalendarChanged(houseId, UUID.randomUUID()))
+        handler.calendarChanged(new CalendarChanged(houseId, userId))
+        handler.calendarChanged(new CalendarChanged(houseId, null))
+
+        then:
+        received*.get('type')*.asText() == ['subscribed', 'invalidate', 'invalidate']
+        received.drop(1).every { it.eventType.asText() == 'calendar.events.changed' && !it.has('resourceId') }
     }
 
     def 'avisa a casa correta quando o papel é alterado'() {

@@ -13,6 +13,7 @@ import br.com.housemanager.shopping.ShoppingItemInvalidated;
 import br.com.housemanager.shopping.ShoppingItemUpdated;
 import br.com.housemanager.finance.ExpenseChanged;
 import br.com.housemanager.finance.IncomeChanged;
+import br.com.housemanager.calendar.CalendarChanged;
 import br.com.housemanager.maintenance.MaintenanceRegistered;
 import br.com.housemanager.task.TaskChanged;
 import br.com.housemanager.task.TaskCreated;
@@ -192,13 +193,23 @@ class HouseSocket extends TextWebSocketHandler implements HandshakeInterceptor {
                 "houseId", event.houseId(), "eventType", event.eventType(), "resourceId", event.caseId()));
     }
 
+    @TransactionalEventListener
+    public void calendarChanged(CalendarChanged event) {
+        sendToSubscribers(event.houseId(), Map.of("type", "invalidate", "eventId", UUID.randomUUID(),
+                "houseId", event.houseId(), "eventType", "calendar.events.changed"), false, event.onlyUser());
+    }
+
     private void sendToSubscribers(UUID houseId, Map<String, Object> data) {
         sendToSubscribers(houseId, data, false);
     }
 
     private void sendToSubscribers(UUID houseId, Map<String, Object> data, boolean financeOnly) {
+        sendToSubscribers(houseId, data, financeOnly, null);
+    }
+
+    private void sendToSubscribers(UUID houseId, Map<String, Object> data, boolean financeOnly, UUID onlyUser) {
         for (Client client : clients.values()) {
-            if (!client.houses().contains(houseId)) continue;
+            if (!client.houses().contains(houseId) || onlyUser != null && !onlyUser.equals(client.userId())) continue;
             try {
                 if (!client.authenticated()) {
                     client.socket().close(CloseStatus.POLICY_VIOLATION);

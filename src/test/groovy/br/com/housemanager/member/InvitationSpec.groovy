@@ -1275,6 +1275,72 @@ class InvitationSpec extends Specification {
                 .contentType('application/json').content(JSON.writeValueAsString(data)), actor)
     }
 
+    def 'agenda respeita a semana no fuso da casa, privacidade e controle pelo criador'() {
+        given:
+        def owner = account('criador')
+        def adult = account('morador')
+        def child = account('crianca')
+        def guest = account('visitante')
+        def id = house(owner)
+        def other = house(owner)
+        def residentId = join(owner, id, adult, 'RESIDENT')
+        join(owner, id, child, 'CHILD_RESIDENT')
+        join(owner, id, guest, 'VISITOR')
+        def path = '/api/v1/houses/{id}/calendar/events'
+        def data = [title: 'Encontro privado', startsAt: '2026-12-07T01:00:00Z', endsAt: '2026-12-07T03:00:00Z']
+        def personal = calendar(post(path, id), owner, data)
+        def shared = calendar(post(path, id), adult, data + [title: 'Encontro da casa', visibility: 'HOUSEHOLD',
+                participantIds: [residentId], kind: 'Reunião'])
+        def personalId = body(personal).id.asText()
+        def sharedId = body(shared).id.asText()
+        def detail = path + '/{eventId}'
+
+        expect:
+        personal.status == 201
+        shared.status == 201
+        body(personal).visibility.asText() == 'PERSONAL'
+        body(shared).participantIds.get(0).asText() == residentId
+        request(get(path, id).param('weekStart', '2026-11-30'), guest).getHeader('X-House-Time-Zone') == 'America/Fortaleza'
+        [adult, child, guest].every { actor ->
+            def visible = body(request(get(path, id).param('weekStart', '2026-11-30'), actor))
+            visible.size() == 1 && visible.get(0).id.asText() == sharedId
+        }
+        body(request(get(path, id).param('weekStart', '2026-11-30'), owner)).size() == 2
+        body(request(get(path, id).param('weekStart', '2026-12-07'), owner)).size() == 0
+        body(request(get(path, other).param('weekStart', '2026-11-30'), owner)).size() == 0
+        request(get(path, other).param('weekStart', '2026-11-30'), guest).status == 404
+        request(get(path, id).param('weekStart', '2026-12-01'), owner).status == 400
+        calendar(post(path, id), child, data).status == 403
+        calendar(post(path, id), guest, data).status == 403
+        calendar(post(path, id), owner, data + [endsAt: data.startsAt]).status == 400
+        calendar(post(path, id), owner, data + [startsAt: '2026-12-07T01:00:00']).status == 400
+        calendar(post(path, id), owner, data + [participantIds: [UUID.randomUUID().toString()]]).status == 400
+        calendar(post(path, id), owner, data + [participantIds: [residentId, residentId]]).status == 400
+        calendar(patch(detail, id, personalId), adult, [title: 'Não permitido']).status == 404
+        calendar(patch(detail, id, sharedId), owner, [title: 'Não permitido']).status == 403
+        request(delete(detail, id, sharedId).with(csrf().asHeader()), owner).status == 403
+        calendar(patch(detail, id, sharedId), adult, [endsAt: data.startsAt, title: 'Descartar']).status == 400
+        body(request(get(path, id).param('weekStart', '2026-11-30'), guest)).get(0).title.asText() == 'Encontro da casa'
+
+        when:
+        def edited = calendar(patch(detail, id, sharedId), adult, [visibility: 'PERSONAL', title: 'Agenda pessoal'])
+        def allDay = calendar(patch(detail, id, personalId), owner, [allDay: true, startsOn: '2026-12-06', endsOnExclusive: '2026-12-08'])
+
+        then:
+        edited.status == 200
+        allDay.status == 200
+        body(allDay).allDay.asBoolean()
+        !body(allDay).has('startsAt')
+        body(request(get(path, id).param('weekStart', '2026-12-07'), owner)).get(0).id.asText() == personalId
+        body(request(get(path, id).param('weekStart', '2026-11-30'), guest)).size() == 0
+        request(delete(detail, id, sharedId).with(csrf().asHeader()), adult).status == 204
+        body(request(get(path, id).param('weekStart', '2026-11-30'), adult)).size() == 0
+    }
+
+    private def calendar(builder, String actor, Map data) {
+        request(builder.with(csrf().asHeader()).contentType('application/json').content(JSON.writeValueAsString(data)), actor)
+    }
+
     private String house(String owner) {
         def response = request(post('/api/v1/houses').with(csrf().asHeader()).contentType('application/json')
             .content('{"name":"Casa teste"}'), owner)
