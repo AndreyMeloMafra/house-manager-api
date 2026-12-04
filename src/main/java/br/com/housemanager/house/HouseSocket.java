@@ -6,6 +6,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
+import br.com.housemanager.member.MemberRemoved;
 import br.com.housemanager.member.MemberRoleChanged;
 import jakarta.servlet.http.HttpSession;
 import org.springframework.http.server.ServerHttpRequest;
@@ -116,6 +117,19 @@ class HouseSocket extends TextWebSocketHandler implements HandshakeInterceptor {
                 "resourceId", event.userId()));
     }
 
+    @TransactionalEventListener
+    public void memberRemoved(MemberRemoved event) {
+        Map<String, Object> data = Map.of("type", "invalidate", "eventId", UUID.randomUUID(),
+                "houseId", event.houseId(), "eventType", "house.member.removed",
+                "resourceId", event.userId());
+        for (Client client : clients.values()) {
+            if (!event.userId().equals(client.userId())) continue;
+            client.houses().remove(event.houseId());
+            deliver(client, data);
+        }
+        sendToSubscribers(event.houseId(), data);
+    }
+
     private void sendToSubscribers(UUID houseId, Map<String, Object> data) {
         for (Client client : clients.values()) {
             if (!client.houses().contains(houseId)) continue;
@@ -141,12 +155,16 @@ class HouseSocket extends TextWebSocketHandler implements HandshakeInterceptor {
         for (Client client : clients.values()) {
             if (!event.audience().contains(client.userId())) continue;
             client.houses().remove(event.houseId());
-            try {
-                if (client.authenticated()) send(client, data);
-                else client.socket().close(CloseStatus.POLICY_VIOLATION);
-            } catch (IOException | RuntimeException failure) {
-                drop(client);
-            }
+            deliver(client, data);
+        }
+    }
+
+    private void deliver(Client client, Map<String, Object> data) {
+        try {
+            if (client.authenticated()) send(client, data);
+            else client.socket().close(CloseStatus.POLICY_VIOLATION);
+        } catch (IOException | RuntimeException failure) {
+            drop(client);
         }
     }
 

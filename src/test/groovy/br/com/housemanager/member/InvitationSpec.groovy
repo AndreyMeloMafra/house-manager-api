@@ -246,6 +246,53 @@ class InvitationSpec extends Specification {
             .contentType('application/json').content(JSON.writeValueAsString([role: role])), actor)
     }
 
+    def 'encerra o acesso do visitante e exige um novo convite para ele voltar como Morador'() {
+        given:
+        def owner = account('criador')
+        def resident = account('morador')
+        def guest = account('visitante')
+        def child = account('infantil')
+        def houseId = house(owner)
+        join(owner, houseId, resident, 'RESIDENT')
+        def childId = join(owner, houseId, child, 'CHILD_RESIDENT')
+        def invitationId = body(invite(owner, houseId, guest, 'VISITOR')).get('id').asText()
+        def accept = '/api/v1/invitations/{id}/accept'
+        def guestId = body(request(post(accept, invitationId).with(csrf().asHeader()), guest)).get('userId').asText()
+        def ownerId = body(request(get('/api/v1/session'), owner)).get('userId').asText()
+
+        expect:
+        remove(child, houseId, guestId).status == 403
+        remove(guest, houseId, childId).status == 403
+        remove(owner, houseId, ownerId).status == 403
+        remove(resident, houseId, ownerId).status == 409
+        remove(resident, houseId, UUID.randomUUID().toString()).status == 404
+        invite(owner, houseId, guest, 'RESIDENT').status == 409
+
+        when:
+        def removed = remove(resident, houseId, guestId)
+
+        then:
+        removed.status == 204
+        request(get('/api/v1/houses/{id}', houseId), guest).status == 404
+        request(get('/api/v1/houses/{id}/members', houseId), guest).status == 404
+        body(request(get('/api/v1/houses'), guest)).isEmpty()
+        request(post(accept, invitationId).with(csrf().asHeader()), guest).status == 409
+        request(get('/api/v1/houses/{id}', houseId), child).status == 200
+        remove(resident, houseId, guestId).status == 404
+
+        when:
+        def newId = body(invite(owner, houseId, guest, 'RESIDENT')).get('id').asText()
+
+        then:
+        request(get('/api/v1/houses/{id}', houseId), guest).status == 404
+        body(request(post(accept, newId).with(csrf().asHeader()), guest)).get('role').asText() == 'RESIDENT'
+        request(get('/api/v1/houses/{id}', houseId), guest).status == 200
+    }
+
+    private def remove(String actor, String houseId, String target) {
+        request(delete('/api/v1/houses/{houseId}/members/{target}', houseId, target).with(csrf().asHeader()), actor)
+    }
+
     def 'recusa e-mail e papel inválidos e reverte o convite quando SMTP falha'() {
         given:
         def owner = account('criador')

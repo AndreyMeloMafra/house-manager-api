@@ -1,5 +1,6 @@
 package br.com.housemanager.house
 
+import br.com.housemanager.member.MemberRemoved
 import br.com.housemanager.member.MemberRoleChanged
 import org.springframework.http.server.ServletServerHttpRequest
 import org.springframework.http.server.ServletServerHttpResponse
@@ -122,6 +123,27 @@ class HouseSocketSpec extends Specification {
         received.last().get('eventType').asText() == 'house.member.role_changed'
         received.last().get('resourceId').asText() == target.toString()
         received.last().get('role') == null
+    }
+
+    def 'revoga a assinatura da pessoa removida e avisa quem continua vinculado'() {
+        given:
+        connect()
+        command('subscribe')
+        def other = UUID.randomUUID()
+
+        when:
+        handler.memberRemoved(new MemberRemoved(houseId, other))
+        service.allowed = false
+        handler.memberRemoved(new MemberRemoved(houseId, userId))
+        handler.updated(new HouseService.HouseUpdated(houseId, 3))
+        command('subscribe')
+
+        then:
+        received*.get('type')*.asText() == ['subscribed', 'invalidate', 'invalidate', 'error']
+        received[1].get('resourceId').asText() == other.toString()
+        received[2].get('resourceId').asText() == userId.toString()
+        received[2].get('eventType').asText() == 'house.member.removed'
+        received.last().get('code').asText() == 'SUBSCRIPTION_DENIED'
     }
 
     def 'recusa assinatura sem vínculo e encerra após perda da sessão'() {

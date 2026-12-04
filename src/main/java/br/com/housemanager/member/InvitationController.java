@@ -10,6 +10,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.core.oidc.user.OidcUser;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -66,6 +67,13 @@ class InvitationController {
     InvitationService.Member changeRole(@AuthenticationPrincipal OidcUser user, @PathVariable UUID houseId,
             @PathVariable UUID userId, @RequestBody JsonNode body) {
         return invitations.changeRole(user, houseId, userId, body);
+    }
+
+    @DeleteMapping("/houses/{houseId}/members/{userId}")
+    ResponseEntity<Void> removeMember(@AuthenticationPrincipal OidcUser user, @PathVariable UUID houseId,
+            @PathVariable UUID userId) {
+        invitations.removeMember(user, houseId, userId);
+        return ResponseEntity.noContent().build();
     }
 
     @GetMapping("/houses/{houseId}/members")

@@ -177,14 +177,37 @@ class InvitationService {
         return new Member(target.userId(), target.displayName(), "RESIDENT");
     }
 
+    @Transactional
+    public void removeMember(OidcUser principal, UUID houseId, UUID targetId) {
+        UUID actor = identities.resolve(principal);
+        lockHouse(houseId);
+        if (!SENDERS.contains(role(actor, houseId)) || actor.equals(targetId)) throw InvitationProblem.forbidden();
+
+        Member target = member(targetId, houseId).orElseThrow(InvitationProblem::missingMember);
+        if ("CREATOR_RESIDENT".equals(target.role())) {
+            throw InvitationProblem.conflict("O morador criador deve permanecer vinculado à casa.");
+        }
+        int removed = jdbc.sql("""
+                DELETE FROM house_membership
+                WHERE house_id = :house AND user_id = :user AND role <> 'CREATOR_RESIDENT'
+                """).param("house", houseId).param("user", targetId).update();
+        if (removed == 0) throw InvitationProblem.missingMember();
+        events.publishEvent(new MemberRemoved(houseId, targetId));
+    }
+
     public List<Member> list(OidcUser principal, UUID houseId) {
-        role(identities.resolve(principal), houseId);
-        return jdbc.sql("""
+        UUID actor = identities.resolve(principal);
+        List<Member> members = jdbc.sql("""
                 SELECT m.user_id, COALESCE(u.display_name, 'Morador') AS display_name, m.role
                 FROM house_membership m JOIN app_user u ON u.id = m.user_id
-                WHERE m.house_id = :houseId
+                WHERE m.house_id = :houseId AND EXISTS (
+                    SELECT 1 FROM house_membership access
+                    WHERE access.house_id = :houseId AND access.user_id = :actor
+                )
                 ORDER BY CASE WHEN m.role = 'CREATOR_RESIDENT' THEN 0 ELSE 1 END, m.created_at, m.user_id
-                """).param("houseId", houseId).query(Member.class).list();
+                """).param("houseId", houseId).param("actor", actor).query(Member.class).list();
+        if (members.isEmpty()) throw InvitationProblem.unavailable();
+        return members;
     }
 
     private java.util.Optional<Member> member(UUID user, UUID house) {
