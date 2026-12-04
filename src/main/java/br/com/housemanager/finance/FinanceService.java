@@ -13,6 +13,7 @@ import java.util.UUID;
 import br.com.housemanager.session.UserIdentityRepository;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.oauth2.core.oidc.user.OidcUser;
 import org.springframework.stereotype.Service;
@@ -119,6 +120,34 @@ class FinanceService {
         if (paidOn == null) audit(house, current.id(), actor, "PAYMENT_REVERSED");
         events.publishEvent(new ExpenseChanged(house));
         return result;
+    }
+
+    @Transactional
+    public void upsertOwnIncome(OidcUser principal, UUID house, String month, UUID user, JsonNode body) {
+        UUID actor = identities.resolve(principal);
+        if (!actor.equals(user)) throw FinanceProblem.incomeForbidden();
+        try {
+            authorize(house, actor, true);
+        } catch (FinanceProblem failure) {
+            if (failure.status == HttpStatus.NOT_FOUND) throw FinanceProblem.incomeForbidden();
+            throw failure;
+        }
+        YearMonth period = parseMonth(month);
+        if (period.getYear() < 1) throw FinanceProblem.invalidIncome();
+        if (body == null || !body.isObject() || body.size() != 1) throw FinanceProblem.invalidIncome();
+        JsonNode amount = body.path("amountMinor");
+        if (!amount.isIntegralNumber() || !amount.canConvertToLong() || amount.asLong() < 0) {
+            throw FinanceProblem.invalidIncome();
+        }
+        int changed = jdbc.sql("""
+                INSERT INTO finance_income (house_id, month_start, user_id, amount_minor)
+                VALUES (:house, :month, :user, :amount)
+                ON CONFLICT (house_id, month_start, user_id)
+                DO UPDATE SET amount_minor = EXCLUDED.amount_minor
+                WHERE finance_income.amount_minor <> EXCLUDED.amount_minor
+                """).param("house", house).param("month", period.atDay(1)).param("user", actor)
+                .param("amount", amount.asLong()).update();
+        if (changed != 0) events.publishEvent(new IncomeChanged(house, month));
     }
 
     private Expense find(UUID house, UUID id, LocalDate today) {

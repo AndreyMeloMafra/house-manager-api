@@ -976,6 +976,55 @@ class InvitationSpec extends Specification {
         zero.get('allocationPendingReason').asText() == 'ZERO_TOTAL_INCOME'
     }
 
+    def 'registra e corrige apenas a própria renda da casa e do mês selecionado'() {
+        given:
+        def owner = account('criador')
+        def resident = account('morador')
+        def visitor = account('visitante')
+        def id = house(owner)
+        def other = house(owner)
+        def ownerId = body(request(get('/api/v1/session'), owner)).get('userId').asText()
+        def residentId = join(owner, id, resident, 'RESIDENT')
+        def visitorId = join(owner, id, visitor, 'VISITOR')
+        def path = '/api/v1/houses/{id}/finance/incomes/{month}/{user}'
+        def summary = '/api/v1/houses/{id}/finance/summary'
+        def expenses = '/api/v1/houses/{id}/finance/expenses'
+        ['2027-01-10','2027-02-10'].each { due ->
+            assert expense(post(expenses, id), owner, [description:'Energia', category:'Moradia', kind:'FIXED',
+                amountMinor:10000, shared:true, responsibleId:ownerId, dueOn:due]).status == 201
+        }
+
+        expect:
+        expense(put(path, id, '2027-01', ownerId), owner, [amountMinor:0]).status == 204
+        expense(put(path, id, '2027-02', ownerId), owner, [amountMinor:100000]).status == 204
+        expense(put(path, id, '2027-01', residentId), resident, [amountMinor:200000]).status == 204
+        expense(put(path, id, '2027-02', residentId), resident, [amountMinor:100000]).status == 204
+        expense(put(path, id, '2027-01', residentId), owner, [amountMinor:1]).status == 403
+        expense(put(path, id, '2027-01', visitorId), visitor, [amountMinor:1]).status == 403
+        expense(put(path, other, '2027-01', residentId), resident, [amountMinor:1]).status == 403
+        expense(put(path, id, '2027-13', ownerId), owner, [amountMinor:1]).status == 400
+        expense(put(path, id, '2027-01', ownerId), owner, [amountMinor:-1]).status == 400
+        expense(put(path, id, '2027-01', ownerId), owner, [amountMinor:1.5]).status == 400
+        expense(put(path, id, '2027-01', ownerId), owner, [:]).status == 400
+
+        when:
+        def january = body(request(get(summary, id).param('month', '2027-01'), owner))
+        def february = body(request(get(summary, id).param('month', '2027-02'), owner))
+        def update = expense(put(path, id, '2027-01', ownerId), owner, [amountMinor:100000])
+        def updated = body(request(get(summary, id).param('month', '2027-01'), resident))
+
+        then:
+        update.status == 204
+        allocations(january)[ownerId].get('sharedOwedMinor').asInt() == 0
+        allocations(updated)[ownerId].get('sharedOwedMinor').asInt() == 3333
+        allocations(updated)[residentId].get('incomeMinor').asLong() == 200000
+        allocations(february)[ownerId].get('sharedOwedMinor').asInt() == 5000
+        body(request(get(summary, id).param('month', '2027-02'), owner)) == february
+        expense(put(path, id, '2027-01', ownerId), owner, [amountMinor:100000]).status == 204
+        jdbc.sql("SELECT count(*) FROM finance_income WHERE house_id = :id AND user_id = :user AND month_start = DATE '2027-01-01'")
+            .param('id', UUID.fromString(id)).param('user', UUID.fromString(ownerId)).query(Long).single() == 1
+    }
+
     private void income(String house, String user, String month, long amount) {
         jdbc.sql("""
             INSERT INTO finance_income (house_id, user_id, month_start, amount_minor)

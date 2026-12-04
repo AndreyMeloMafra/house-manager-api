@@ -67,6 +67,13 @@ class FinanceController {
         return finance.undoPayment(user, houseId, expenseId);
     }
 
+    @PutMapping("/incomes/{month}/{userId}")
+    ResponseEntity<Void> income(@AuthenticationPrincipal OidcUser user, @PathVariable UUID houseId,
+            @PathVariable String month, @PathVariable UUID userId, @RequestBody JsonNode body) {
+        finance.upsertOwnIncome(user, houseId, month, userId, body);
+        return ResponseEntity.noContent().build();
+    }
+
     @GetMapping("/summary")
     FinanceSummaryService.Summary summary(@AuthenticationPrincipal OidcUser user, @PathVariable UUID houseId,
             @RequestParam String month) {

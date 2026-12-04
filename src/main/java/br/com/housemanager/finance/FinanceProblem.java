@@ -28,4 +28,13 @@ final class FinanceProblem extends RuntimeException {
         return new FinanceProblem(HttpStatus.CONFLICT, "PAYMENT_ALREADY_REGISTERED",
                 "A despesa já está paga. Desfaça a marcação para registrar outra data.");
     }
+
+    static FinanceProblem incomeForbidden() {
+        return new FinanceProblem(HttpStatus.FORBIDDEN, "INCOME_WRITE_FORBIDDEN",
+                "Você só pode editar a própria renda em uma casa onde tem vínculo ativo.");
+    }
+
+    static FinanceProblem invalidIncome() {
+        return new FinanceProblem(HttpStatus.BAD_REQUEST, "INVALID_INCOME", "Informe a renda em centavos, com valor igual ou maior que zero.");
+    }
 }
