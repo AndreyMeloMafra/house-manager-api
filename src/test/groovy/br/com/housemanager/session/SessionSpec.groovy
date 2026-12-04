@@ -21,7 +21,8 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
     'spring.autoconfigure.exclude=org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration',
     'spring.flyway.enabled=false',
     'app.web.enabled=true',
-    'app.houses.outbox-enabled=false'
+    'app.houses.outbox-enabled=false',
+    'app.shopping.scheduler-enabled=false'
 ])
 @AutoConfigureMockMvc
 class SessionSpec extends Specification {

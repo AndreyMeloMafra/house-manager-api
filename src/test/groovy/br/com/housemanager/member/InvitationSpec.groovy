@@ -392,6 +392,45 @@ class InvitationSpec extends Specification {
         body(request(get('/api/v1/houses/{id}/shopping-items', id), owner)).isEmpty()
     }
 
+    def 'consulta compras da casa e devolve recorrentes vencidos uma única vez'() {
+        given:
+        def owner = account('criador')
+        def id = house(owner)
+        def other = house(owner)
+        def path = '/api/v1/houses/{id}/shopping-items'
+        def active = body(shopping(owner, id, '{"name":"Tomate","recurring":true,"replenishmentDays":7}')).get('id').asText()
+        def due = body(shopping(owner, id, '{"name":"Leite","recurring":true,"replenishmentDays":7}')).get('id').asText()
+        def sporadic = body(shopping(owner, id, '{"name":"Arroz"}')).get('id').asText()
+        assert shopping(owner, other, '{"name":"Somente na outra casa"}').status == 201
+        jdbc.sql("UPDATE house SET time_zone = 'America/Manaus' WHERE id = :id").param('id', UUID.fromString(id)).update()
+        jdbc.sql("""
+            UPDATE shopping_item SET status = 'PURCHASED', last_purchased_at = now() - interval '7 days',
+                replenishes_at = CASE WHEN id = :active THEN now() + interval '1 hour'
+                                      WHEN id = :due THEN now() ELSE NULL END, version = 2
+            WHERE house_id = :house
+            """).param('active', UUID.fromString(active)).param('due', UUID.fromString(due))
+            .param('house', UUID.fromString(id)).update()
+
+        when:
+        def bought = request(get(path, id).param('status', 'PURCHASED'), owner)
+        def pending = body(request(get(path, id).param('status', 'TO_BUY'), owner))
+
+        then:
+        bought.status == 200
+        bought.getHeader('X-House-Time-Zone') == 'America/Manaus'
+        body(bought).collect { it.get('id').asText() } as Set == [active, sporadic] as Set
+        body(bought).find { it.get('id').asText() == active }.has('replenishesAt')
+        !body(bought).find { it.get('id').asText() == sporadic }.has('replenishesAt')
+        pending.size() == 1
+        pending[0].get('id').asText() == due
+        pending[0].get('version').asLong() == 3
+        pending[0].has('lastPurchasedAt')
+        !pending[0].has('replenishesAt')
+        body(request(get(path, id), owner)).size() == 3
+        jdbc.sql("SELECT count(*) FROM shopping_replenishment_outbox WHERE item_id = :id")
+            .param('id', UUID.fromString(due)).query(Long).single() == 1
+    }
+
     private def shopping(String user, String id, String payload) {
         request(post('/api/v1/houses/{id}/shopping-items', id).with(csrf().asHeader())
             .contentType('application/json').content(payload), user)

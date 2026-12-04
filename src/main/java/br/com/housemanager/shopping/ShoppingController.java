@@ -31,9 +31,10 @@ class ShoppingController {
     }
 
     @GetMapping
-    List<ShoppingService.Item> list(@AuthenticationPrincipal OidcUser user, @PathVariable UUID houseId,
+    ResponseEntity<List<ShoppingService.Item>> list(@AuthenticationPrincipal OidcUser user, @PathVariable UUID houseId,
             @RequestParam(required = false) String status, @RequestParam(required = false) Boolean recurring) {
-        return shopping.list(user, houseId, status, recurring);
+        var result = shopping.list(user, houseId, status, recurring);
+        return ResponseEntity.ok().header("X-House-Time-Zone", result.timeZone()).body(result.items());
     }
 
     @PostMapping

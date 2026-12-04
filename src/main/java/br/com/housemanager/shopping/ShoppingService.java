@@ -1,6 +1,7 @@
 package br.com.housemanager.shopping;
 
 import java.math.BigDecimal;
+import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.UUID;
 
@@ -16,25 +17,35 @@ import org.springframework.transaction.annotation.Transactional;
 class ShoppingService {
     private static final String FIELDS = """
             id, name, quantity, unit, category, priority, recurring, replenishment_days,
-            estimated_amount_minor, notes, status, version
+            estimated_amount_minor, notes, status, version, replenishes_at, last_purchased_at
             """;
     private final JdbcClient jdbc;
     private final UserIdentityRepository identities;
     private final ApplicationEventPublisher events;
 
-    ShoppingService(JdbcClient jdbc, UserIdentityRepository identities, ApplicationEventPublisher events) {
+    private final ShoppingReplenishment replenishment;
+
+    ShoppingService(JdbcClient jdbc, UserIdentityRepository identities, ApplicationEventPublisher events,
+            ShoppingReplenishment replenishment) {
         this.jdbc = jdbc;
         this.identities = identities;
         this.events = events;
+        this.replenishment = replenishment;
     }
 
-    List<Item> list(OidcUser principal, UUID houseId, String status, Boolean recurring) {
+    @Transactional
+    public ShoppingList list(OidcUser principal, UUID houseId, String status, Boolean recurring) {
         UUID user = identities.resolve(principal);
-        role(houseId, user);
+        String timeZone = jdbc.sql("""
+                SELECT h.time_zone FROM house h JOIN house_membership m ON h.id = m.house_id
+                WHERE h.id = :house AND m.user_id = :user
+                """).param("house", houseId).param("user", user).query(String.class).optional()
+                .orElseThrow(ShoppingProblem::unavailable);
         if (status != null && !status.equals("TO_BUY") && !status.equals("PURCHASED")) {
             throw ShoppingProblem.invalid("Informe um status válido.");
         }
-        return jdbc.sql("SELECT " + FIELDS + """
+        replenishment.returnDueItems(houseId);
+        var items = jdbc.sql("SELECT " + FIELDS + """
                 FROM shopping_item s WHERE house_id = :house
                 AND (CAST(:status AS text) IS NULL OR status = :status)
                 AND (CAST(:recurring AS boolean) IS NULL OR recurring = :recurring)
@@ -42,6 +53,7 @@ class ShoppingService {
                 ORDER BY created_at DESC, id
                 """).param("house", houseId).param("status", status).param("recurring", recurring)
                 .param("user", user).query(Item.class).list();
+        return new ShoppingList(timeZone, items);
     }
 
     @Transactional
@@ -76,8 +88,10 @@ class ShoppingService {
                 .orElseThrow(ShoppingProblem::unavailable);
     }
 
+    record ShoppingList(String timeZone, List<Item> items) {}
+
     @JsonInclude(JsonInclude.Include.NON_NULL)
     record Item(UUID id, String name, BigDecimal quantity, String unit, String category, String priority,
             boolean recurring, Integer replenishmentDays, Long estimatedAmountMinor, String notes,
-            String status, long version) {}
+            String status, long version, OffsetDateTime replenishesAt, OffsetDateTime lastPurchasedAt) {}
 }
