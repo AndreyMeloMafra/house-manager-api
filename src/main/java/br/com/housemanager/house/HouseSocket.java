@@ -8,6 +8,7 @@ import java.util.concurrent.ConcurrentHashMap;
 
 import br.com.housemanager.member.MemberRemoved;
 import br.com.housemanager.member.MemberRoleChanged;
+import br.com.housemanager.shopping.ShoppingItemCreated;
 import jakarta.servlet.http.HttpSession;
 import org.springframework.http.server.ServerHttpRequest;
 import org.springframework.http.server.ServerHttpResponse;
@@ -108,6 +109,13 @@ class HouseSocket extends TextWebSocketHandler implements HandshakeInterceptor {
                 "houseId", event.houseId(), "eventType", "house.updated",
                 "resourceId", event.houseId(), "version", event.version());
         sendToSubscribers(event.houseId(), data);
+    }
+
+    @TransactionalEventListener
+    public void shoppingItemCreated(ShoppingItemCreated event) {
+        sendToSubscribers(event.houseId(), Map.of("type", "invalidate", "eventId", UUID.randomUUID(),
+                "houseId", event.houseId(), "eventType", "shopping.item.created",
+                "resourceId", event.itemId(), "version", event.version()));
     }
 
     @TransactionalEventListener

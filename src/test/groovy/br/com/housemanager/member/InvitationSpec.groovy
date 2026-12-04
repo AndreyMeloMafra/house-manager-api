@@ -338,6 +338,65 @@ class InvitationSpec extends Specification {
         invite(owner, id, address, 'RESIDENT').status == 500
     }
 
+    def 'adiciona compras esporádicas e recorrentes e filtra a lista compartilhada'() {
+        given:
+        def owner = account('criador')
+        def resident = account('morador')
+        def guest = account('visitante')
+        def id = house(owner)
+        join(owner, id, resident, 'RESIDENT')
+        join(owner, id, guest, 'VISITOR')
+        def path = '/api/v1/houses/{id}/shopping-items'
+
+        when:
+        def sporadic = shopping(owner, id, '{"name":" Arroz "}')
+        def recurring = shopping(resident, id, '{"name":"Tomate","recurring":true,"replenishmentDays":7,"quantity":1.5,"unit":"kg","category":"Hortifruti","notes":"Maduro","priority":"HIGH","estimatedAmountMinor":800}')
+
+        then:
+        sporadic.status == 201
+        sporadic.getHeader('ETag') == '"1"'
+        body(sporadic).get('name').asText() == 'Arroz'
+        !body(sporadic).get('recurring').asBoolean()
+        !body(sporadic).has('replenishmentDays')
+        recurring.status == 201
+        body(recurring).get('status').asText() == 'TO_BUY'
+        body(recurring).get('replenishmentDays').asInt() == 7
+        body(request(get(path, id), guest)).size() == 2
+        body(request(get(path, id).param('status', 'TO_BUY').param('recurring', 'true'), guest)).collect {
+            it.get('name').asText()
+        } == ['Tomate']
+        body(request(get(path, id).param('status', 'PURCHASED'), guest)).isEmpty()
+        request(get(path, id).param('status', 'OTHER'), guest).status == 400
+        request(get(path, id).param('recurring', 'invalid'), guest).status == 400
+        request(get(path, id), account('externo')).status == 404
+        shopping(guest, id, '{"name":"Leite"}').status == 403
+        shopping(owner, UUID.randomUUID().toString(), '{"name":"Leite"}').status == 404
+    }
+
+    def 'valida os dados da compra antes de gravar'() {
+        given:
+        def owner = account('criador')
+        def id = house(owner)
+
+        expect:
+        [
+            '{', '[]', '{}', '{"name":" "}', '{"name":2}', '{"name":"Arroz","unit":" "}',
+            '{"name":"Arroz","status":"PURCHASED"}', '{"name":"Arroz","priority":"INVALID"}',
+            '{"name":"Arroz","recurring":"true"}', '{"name":"Arroz","recurring":true}',
+            '{"name":"Arroz","recurring":true,"replenishmentDays":0}',
+            '{"name":"Arroz","recurring":true,"replenishmentDays":2147483648}',
+            '{"name":"Arroz","replenishmentDays":7}', '{"name":"Arroz","replenishmentDays":1.5}',
+            '{"name":"Arroz","estimatedAmountMinor":-1}', '{"name":"Arroz","quantity":"1"}',
+            '{"name":"Arroz","quantity":0}'
+        ].every { shopping(owner, id, it).status == 400 }
+        body(request(get('/api/v1/houses/{id}/shopping-items', id), owner)).isEmpty()
+    }
+
+    private def shopping(String user, String id, String payload) {
+        request(post('/api/v1/houses/{id}/shopping-items', id).with(csrf().asHeader())
+            .contentType('application/json').content(payload), user)
+    }
+
     private String house(String owner) {
         def response = request(post('/api/v1/houses').with(csrf().asHeader()).contentType('application/json')
             .content('{"name":"Casa teste"}'), owner)

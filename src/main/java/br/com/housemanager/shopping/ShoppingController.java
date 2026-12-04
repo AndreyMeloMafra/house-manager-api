@@ -1,0 +1,68 @@
+package br.com.housemanager.shopping;
+
+import java.util.List;
+import java.util.UUID;
+
+import org.springframework.dao.DataAccessException;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.oauth2.core.oidc.user.OidcUser;
+import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import tools.jackson.databind.JsonNode;
+
+@RestController
+@RequestMapping("/api/v1/houses/{houseId}/shopping-items")
+class ShoppingController {
+    private final ShoppingService shopping;
+
+    ShoppingController(ShoppingService shopping) {
+        this.shopping = shopping;
+    }
+
+    @GetMapping
+    List<ShoppingService.Item> list(@AuthenticationPrincipal OidcUser user, @PathVariable UUID houseId,
+            @RequestParam(required = false) String status, @RequestParam(required = false) Boolean recurring) {
+        return shopping.list(user, houseId, status, recurring);
+    }
+
+    @PostMapping
+    ResponseEntity<ShoppingService.Item> create(@AuthenticationPrincipal OidcUser user,
+            @PathVariable UUID houseId, @RequestBody JsonNode body) {
+        var item = shopping.create(user, houseId, ShoppingInput.parse(body));
+        return ResponseEntity.status(HttpStatus.CREATED).eTag(Long.toString(item.version())).body(item);
+    }
+
+    @ExceptionHandler(ShoppingProblem.class)
+    ResponseEntity<Problem> domain(ShoppingProblem failure) {
+        return problem(failure.status, failure.code, failure.getMessage());
+    }
+
+    @ExceptionHandler({HttpMessageNotReadableException.class, MethodArgumentTypeMismatchException.class})
+    ResponseEntity<Problem> invalid() {
+        return domain(ShoppingProblem.invalid("Confira os campos e filtros enviados."));
+    }
+
+    @ExceptionHandler(DataAccessException.class)
+    ResponseEntity<Problem> storageFailure() {
+        return problem(HttpStatus.INTERNAL_SERVER_ERROR, "SHOPPING_STORAGE_FAILURE",
+                "Não foi possível salvar ou consultar os itens.");
+    }
+
+    private static ResponseEntity<Problem> problem(HttpStatus status, String code, String detail) {
+        return ResponseEntity.status(status).contentType(MediaType.APPLICATION_PROBLEM_JSON)
+                .body(new Problem(status.getReasonPhrase(), status.value(), code, detail));
+    }
+
+    record Problem(String title, int status, String code, String detail) {}
+}
