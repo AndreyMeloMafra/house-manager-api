@@ -559,6 +559,82 @@ class InvitationSpec extends Specification {
             .contentType('application/json').content(payload), user)
     }
 
+    def 'cadastra tarefas eventuais e recorrentes, filtra atribuições e limpa vínculos encerrados'() {
+        given:
+        def owner = account('criador')
+        def resident = account('morador')
+        def child = account('infantil')
+        def visitor = account('visitante')
+        def id = house(owner)
+        def residentId = join(owner, id, resident, 'RESIDENT')
+        def childId = join(owner, id, child, 'CHILD_RESIDENT')
+        def visitorId = join(owner, id, visitor, 'VISITOR')
+        def path = '/api/v1/houses/{id}/tasks'
+
+        when:
+        def plain = task(owner, id, [title: ' Arrumar a sala '])
+        def assigned = task(resident, id, [title: 'Limpar o fogão', room: 'Cozinha', description: 'Limpar também a grade',
+            assigneeIds: [residentId, childId], repeatEveryDays: 7, dueOn: '2027-01-03'])
+
+        then:
+        plain.status == 201
+        plain.getHeader('ETag') == '"1"'
+        body(plain).get('title').asText() == 'Arrumar a sala'
+        body(plain).get('status').asText() == 'OPEN'
+        body(plain).get('assigneeIds').isEmpty()
+        !body(plain).has('repeatEveryDays')
+        assigned.status == 201
+        body(assigned).get('nextDueOn').asText() == '2027-01-03'
+        body(assigned).get('room').asText() == 'Cozinha'
+        body(assigned).get('repeatEveryDays').asInt() == 7
+        body(request(get(path, id), visitor)).size() == 2
+        body(request(get(path, id).param('scope', 'UNASSIGNED'), visitor))[0] == body(plain)
+        body(request(get(path, id).param('scope', 'MINE'), resident))[0] == body(assigned)
+        body(request(get(path, id).param('scope', 'MINE'), child))[0] == body(assigned)
+        body(request(get(path, id).param('scope', 'MINE'), owner)).isEmpty()
+        body(request(get(path, house(owner)), owner)).isEmpty()
+        request(get(path, id), account('externo')).status == 404
+        request(get(path, id).param('scope', 'INVALID'), owner).status == 400
+        task(child, id, [title: 'Bloqueada']).status == 403
+        task(visitor, id, [title: 'Bloqueada']).status == 403
+        task(owner, id, [title: 'Bloqueada', assigneeIds: [visitorId]]).status == 400
+        task(owner, id, [title: 'Bloqueada', assigneeIds: [UUID.randomUUID().toString()]]).status == 400
+
+        when:
+        def removed = request(delete('/api/v1/houses/{id}/members/{userId}', id, childId).with(csrf().asHeader()), owner)
+        def remaining = body(request(get(path, id).param('scope', 'MINE'), resident))[0]
+
+        then:
+        removed.status == 204
+        remaining.get('assigneeIds').size() == 1
+        remaining.get('assigneeIds').get(0).asText() == residentId
+        task(owner, id, [title: 'Vínculo encerrado', assigneeIds: [childId]]).status == 400
+    }
+
+    def 'rejeita dados de tarefa inválidos sem gravar'() {
+        given:
+        def owner = account('criador')
+        def id = house(owner)
+        def path = '/api/v1/houses/{id}/tasks'
+        def person = UUID.randomUUID().toString()
+
+        expect:
+        [
+            [:], [title: ' '], [title: 2], [title: 'Tarefa', description: ' '],
+            [title: 'Tarefa', status: 'OPEN'], [title: 'Tarefa', repeatEveryDays: 0],
+            [title: 'Tarefa', repeatEveryDays: 2.5], [title: 'Tarefa', repeatEveryDays: 2147483648L],
+            [title: 'Tarefa', dueOn: '2027-02-29'], [title: 'Tarefa', dueOn: '+10000-01-01'],
+            [title: 'Tarefa', assigneeIds: 'texto'], [title: 'Tarefa', assigneeIds: [42]],
+            [title: 'Tarefa', assigneeIds: ['invalido']], [title: 'Tarefa', assigneeIds: [person, person]]
+        ].every { task(owner, id, it).status == 400 }
+        body(request(get(path, id), owner)).isEmpty()
+    }
+
+    private def task(String actor, String id, Map payload) {
+        request(post('/api/v1/houses/{id}/tasks', id).with(csrf().asHeader())
+            .contentType('application/json').content(JSON.writeValueAsString(payload)), actor)
+    }
+
     private String house(String owner) {
         def response = request(post('/api/v1/houses').with(csrf().asHeader()).contentType('application/json')
             .content('{"name":"Casa teste"}'), owner)

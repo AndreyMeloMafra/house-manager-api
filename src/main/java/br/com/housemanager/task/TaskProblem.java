@@ -1,0 +1,26 @@
+package br.com.housemanager.task;
+
+import org.springframework.http.HttpStatus;
+
+final class TaskProblem extends RuntimeException {
+    final HttpStatus status;
+    final String code;
+
+    private TaskProblem(HttpStatus status, String code, String detail) {
+        super(detail);
+        this.status = status;
+        this.code = code;
+    }
+
+    static TaskProblem invalid(String detail) {
+        return new TaskProblem(HttpStatus.BAD_REQUEST, "INVALID_TASK", detail);
+    }
+
+    static TaskProblem unavailable() {
+        return new TaskProblem(HttpStatus.NOT_FOUND, "TASK_HOUSE_UNAVAILABLE", "A casa está indisponível.");
+    }
+
+    static TaskProblem forbidden() {
+        return new TaskProblem(HttpStatus.FORBIDDEN, "TASK_WRITE_FORBIDDEN", "Seu papel não permite criar tarefas nesta casa.");
+    }
+}
