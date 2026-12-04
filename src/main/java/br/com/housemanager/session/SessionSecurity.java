@@ -1,19 +1,30 @@
 package br.com.housemanager.session;
 
 import java.io.IOException;
+import java.util.Set;
 
 import jakarta.servlet.http.HttpServletResponse;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
+import org.springframework.security.oauth2.core.OAuth2AuthenticationException;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.authentication.SimpleUrlAuthenticationFailureHandler;
 
 import static org.springframework.security.config.Customizer.withDefaults;
 
 @Configuration(proxyBeanMethods = false)
 class SessionSecurity {
+    private static final Logger log = LoggerFactory.getLogger(SessionSecurity.class);
+    private static final Set<String> LOGGABLE_OAUTH_ERRORS = Set.of(
+            "access_denied", "authorization_request_not_found", "invalid_client", "invalid_grant",
+            "invalid_id_token", "invalid_request", "invalid_state_parameter", "invalid_token_response",
+            "invalid_user_info_response", "server_error");
+
     @Bean
     SecurityFilterChain securityFilterChain(HttpSecurity http,
             @Value("${app.web.enabled:false}") boolean webEnabled) {
@@ -24,7 +35,17 @@ class SessionSecurity {
                         .anyRequest().authenticated())
                 .oauth2Login(login -> {
                     if (webEnabled) {
-                        login.defaultSuccessUrl("/", true).failureUrl("/?loginError=1");
+                        var failureRedirect = new SimpleUrlAuthenticationFailureHandler("/?loginError=1");
+                        login.defaultSuccessUrl("/", true).failureHandler((request, response, failure) -> {
+                            String errorCode = "unknown";
+                            if (failure instanceof OAuth2AuthenticationException oauthFailure
+                                    && LOGGABLE_OAUTH_ERRORS.contains(oauthFailure.getError().getErrorCode())) {
+                                errorCode = oauthFailure.getError().getErrorCode();
+                            }
+                            log.warn("OAuth callback failed: code={}, exception={}", errorCode,
+                                    failure.getClass().getSimpleName());
+                            failureRedirect.onAuthenticationFailure(request, response, failure);
+                        });
                     } else {
                         login.defaultSuccessUrl("/api/v1/session");
                     }
