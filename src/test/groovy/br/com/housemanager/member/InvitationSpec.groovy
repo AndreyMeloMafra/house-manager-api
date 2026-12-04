@@ -293,6 +293,38 @@ class InvitationSpec extends Specification {
         request(delete('/api/v1/houses/{houseId}/members/{target}', houseId, target).with(csrf().asHeader()), actor)
     }
 
+    def 'encerra somente o próprio vínculo e protege a permanência do criador'() {
+        given:
+        def owner = account('criador')
+        def child = account('infantil')
+        def remaining = account('morador')
+        def outsider = account('sem-vinculo')
+        def houseId = house(owner)
+        def otherHouse = house(child)
+        join(owner, houseId, child, 'CHILD_RESIDENT')
+        join(owner, houseId, remaining, 'RESIDENT')
+        def path = '/api/v1/houses/{id}/members/me'
+
+        expect:
+        request(delete(path, houseId).with(csrf().asHeader()), owner).status == 409
+        request(delete(path, houseId).with(csrf().asHeader()), outsider).status == 404
+        request(delete(path, houseId), child).status == 403
+
+        when:
+        def response = request(delete(path, houseId).with(csrf().asHeader()), child)
+        def accessible = body(request(get('/api/v1/houses'), child))
+        def roster = body(request(get('/api/v1/houses/{id}/members', houseId), owner))
+
+        then:
+        response.status == 204
+        accessible.size() == 1
+        accessible.get(0).get('id').asText() == otherHouse
+        roster.collect { it.get('role').asText() } == ['CREATOR_RESIDENT', 'RESIDENT']
+        request(get('/api/v1/houses/{id}', houseId), child).status == 404
+        request(get('/api/v1/houses/{id}', houseId), remaining).status == 200
+        request(delete(path, houseId).with(csrf().asHeader()), child).status == 404
+    }
+
     def 'recusa e-mail e papel inválidos e reverte o convite quando SMTP falha'() {
         given:
         def owner = account('criador')

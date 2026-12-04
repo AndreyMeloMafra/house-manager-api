@@ -69,6 +69,12 @@ class InvitationController {
         return invitations.changeRole(user, houseId, userId, body);
     }
 
+    @DeleteMapping("/houses/{houseId}/members/me")
+    ResponseEntity<Void> leaveHouse(@AuthenticationPrincipal OidcUser user, @PathVariable UUID houseId) {
+        invitations.leaveHouse(user, houseId);
+        return ResponseEntity.noContent().build();
+    }
+
     @DeleteMapping("/houses/{houseId}/members/{userId}")
     ResponseEntity<Void> removeMember(@AuthenticationPrincipal OidcUser user, @PathVariable UUID houseId,
             @PathVariable UUID userId) {

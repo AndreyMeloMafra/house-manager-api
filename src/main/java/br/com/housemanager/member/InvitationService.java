@@ -183,9 +183,19 @@ class InvitationService {
         lockHouse(houseId);
         if (!SENDERS.contains(role(actor, houseId)) || actor.equals(targetId)) throw InvitationProblem.forbidden();
 
-        Member target = member(targetId, houseId).orElseThrow(InvitationProblem::missingMember);
-        if ("CREATOR_RESIDENT".equals(target.role())) {
-            throw InvitationProblem.conflict("O morador criador deve permanecer vinculado à casa.");
+        endMembership(houseId, targetId, member(targetId, houseId).orElseThrow(InvitationProblem::missingMember).role());
+    }
+
+    @Transactional
+    public void leaveHouse(OidcUser principal, UUID houseId) {
+        UUID userId = identities.resolve(principal);
+        lockHouse(houseId);
+        endMembership(houseId, userId, role(userId, houseId));
+    }
+
+    private void endMembership(UUID houseId, UUID targetId, String role) {
+        if ("CREATOR_RESIDENT".equals(role)) {
+            throw InvitationProblem.conflict("O morador criador permanece vinculado enquanto a casa existir.");
         }
         int removed = jdbc.sql("""
                 DELETE FROM house_membership
