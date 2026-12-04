@@ -39,32 +39,71 @@ class MaintenanceService {
     @Transactional
     public Occurrence create(OidcUser principal, UUID house, JsonNode body) {
         UUID actor = identities.resolve(principal);
+        lockHouse(house, actor);
+        if ("VISITOR".equals(role(house, actor))) throw MaintenanceProblem.forbidden();
+        MaintenanceInput input = MaintenanceInput.parse(body);
+        validateResponsible(house, input.responsibleId());
+
+        UUID id = UUID.randomUUID();
+        Occurrence item = write(jdbc.sql("""
+                INSERT INTO maintenance_case (id, house_id, created_by, title, description, location, responsible_id, planned_on)
+                VALUES (:id, :house, :actor, :title, :description, :location, :responsible, :planned)
+                RETURNING
+                """ + COLUMNS).param("actor", actor), house, id, input);
+        enqueue(house, id, "maintenance.case.created");
+        return item;
+    }
+
+    @Transactional
+    public Occurrence update(OidcUser principal, UUID house, UUID id, JsonNode body) {
+        UUID actor = identities.resolve(principal);
+        lockHouse(house, actor);
+        String role = role(house, actor);
+        if (!role.equals("CREATOR_RESIDENT") && !role.equals("RESIDENT")) throw MaintenanceProblem.forbidden();
+        Occurrence current = jdbc.sql("SELECT " + COLUMNS + " FROM maintenance_case WHERE house_id = :house AND id = :id")
+                .param("house", house).param("id", id).query(Occurrence.class).optional()
+                .orElseThrow(MaintenanceProblem::unavailable);
+        MaintenanceInput.validatePatch(body);
+        MaintenanceInput input = MaintenanceInput.edit(body, current);
+        if (body.has("responsibleId")) validateResponsible(house, input.responsibleId());
+        String status = MaintenanceInput.nextState(body, current.status());
+        Occurrence updated = write(jdbc.sql("""
+                UPDATE maintenance_case SET title = :title, description = :description, location = :location,
+                    responsible_id = :responsible, planned_on = :planned, status = :status
+                WHERE house_id = :house AND id = :id RETURNING
+                """ + COLUMNS).param("status", status), house, id, input);
+        enqueue(house, id, "maintenance.case.updated");
+        return updated;
+    }
+
+    private void lockHouse(UUID house, UUID actor) {
         jdbc.sql("""
                 SELECT h.id FROM house h JOIN house_membership m ON m.house_id = h.id
                 WHERE h.id = :house AND m.user_id = :actor FOR UPDATE OF h
                 """).param("house", house).param("actor", actor).query(UUID.class).optional()
                 .orElseThrow(MaintenanceProblem::unavailable);
-        if ("VISITOR".equals(role(house, actor))) throw MaintenanceProblem.forbidden();
-        MaintenanceInput input = MaintenanceInput.parse(body);
-        if (input.responsibleId() != null) {
+    }
+
+    private void validateResponsible(UUID house, UUID responsible) {
+        if (responsible != null) {
             boolean active = jdbc.sql("""
                     SELECT EXISTS (SELECT 1 FROM house_membership
                         WHERE house_id = :house AND user_id = :responsible AND role <> 'VISITOR')
-                    """).param("house", house).param("responsible", input.responsibleId()).query(Boolean.class).single();
+                    """).param("house", house).param("responsible", responsible).query(Boolean.class).single();
             if (!active) throw MaintenanceProblem.invalid("Selecione um morador com vínculo ativo nesta casa.");
         }
 
-        UUID id = UUID.randomUUID();
-        Occurrence item = jdbc.sql("""
-                INSERT INTO maintenance_case (id, house_id, created_by, title, description, location, responsible_id, planned_on)
-                VALUES (:id, :house, :actor, :title, :description, :location, :responsible, :planned)
-                RETURNING
-                """ + COLUMNS).param("id", id).param("house", house).param("actor", actor)
+    }
+
+    private Occurrence write(JdbcClient.StatementSpec statement, UUID house, UUID id, MaintenanceInput input) {
+        return statement.param("id", id).param("house", house)
                 .param("title", input.title()).param("description", input.description()).param("location", input.location())
                 .param("responsible", input.responsibleId()).param("planned", input.plannedOn()).query(Occurrence.class).single();
-        jdbc.sql("INSERT INTO maintenance_outbox (id, house_id, case_id) VALUES (:id, :house, :case)")
-                .param("id", UUID.randomUUID()).param("house", house).param("case", id).update();
-        return item;
+    }
+
+    private void enqueue(UUID house, UUID id, String type) {
+        jdbc.sql("INSERT INTO maintenance_outbox (id, house_id, case_id, event_type) VALUES (:id, :house, :case, :type)")
+                .param("id", UUID.randomUUID()).param("house", house).param("case", id).param("type", type).update();
     }
 
     private String role(UUID house, UUID actor) {

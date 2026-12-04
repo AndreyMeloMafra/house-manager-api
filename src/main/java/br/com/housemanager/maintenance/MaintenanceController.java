@@ -12,6 +12,7 @@ import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.core.oidc.user.OidcUser;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -38,6 +39,12 @@ class MaintenanceController {
     ResponseEntity<MaintenanceService.Occurrence> create(@AuthenticationPrincipal OidcUser user,
             @PathVariable UUID houseId, @RequestBody JsonNode body) {
         return ResponseEntity.status(HttpStatus.CREATED).body(service.create(user, houseId, body));
+    }
+
+    @PatchMapping("/{caseId}")
+    MaintenanceService.Occurrence update(@AuthenticationPrincipal OidcUser user, @PathVariable UUID houseId,
+            @PathVariable UUID caseId, @RequestBody JsonNode body) {
+        return service.update(user, houseId, caseId, body);
     }
 
     @ExceptionHandler(MaintenanceProblem.class)

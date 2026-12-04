@@ -22,7 +22,7 @@ class MaintenanceDispatcher {
     @Transactional
     public void dispatch() {
         var events = jdbc.sql("""
-                SELECT id, house_id, case_id FROM maintenance_outbox
+                SELECT id, house_id, case_id, event_type FROM maintenance_outbox
                 WHERE published_at IS NULL ORDER BY created_at, id LIMIT 20 FOR UPDATE SKIP LOCKED
                 """).query(MaintenanceRegistered.class).list();
         for (var event : events) {

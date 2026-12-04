@@ -20,8 +20,13 @@ final class MaintenanceProblem extends RuntimeException {
         return new MaintenanceProblem(HttpStatus.NOT_FOUND, "MAINTENANCE_UNAVAILABLE", "A casa está indisponível.");
     }
 
+    static MaintenanceProblem invalidTransition() {
+        return new MaintenanceProblem(HttpStatus.CONFLICT, "INVALID_MAINTENANCE_TRANSITION",
+                "A manutenção deve avançar de Aberta para Em andamento e depois para Concluída.");
+    }
+
     static MaintenanceProblem forbidden() {
         return new MaintenanceProblem(HttpStatus.FORBIDDEN, "MAINTENANCE_WRITE_FORBIDDEN",
-                "Seu papel não permite registrar manutenções nesta casa.");
+                "Seu papel não permite alterar manutenções nesta casa.");
     }
 }

@@ -1211,6 +1211,65 @@ class InvitationSpec extends Specification {
         request(get(path, other), guest).status == 404
     }
 
+    def 'edita e avança manutenção na ordem permitida apenas para adultos vinculados'() {
+        given:
+        def owner = account('criador')
+        def adult = account('morador')
+        def child = account('crianca')
+        def guest = account('visitante')
+        def id = house(owner)
+        def other = house(owner)
+        join(owner, id, adult, 'RESIDENT')
+        join(owner, id, child, 'CHILD_RESIDENT')
+        def guestId = join(owner, id, guest, 'VISITOR')
+        def original = body(maintenance(owner, id, [title: 'Lâmpada', description: 'Trocar', location: 'Corredor']))
+        def caseId = original.id.asText()
+
+        expect:
+        patchMaintenance(child, id, caseId, [status: 'IN_PROGRESS']).status == 403
+        patchMaintenance(guest, id, caseId, [location: 'Sala']).status == 403
+        patchMaintenance(owner, other, caseId, [title: 'Outra casa']).status == 404
+        patchMaintenance(owner, id, caseId, [:]).status == 400
+        patchMaintenance(owner, id, caseId, [title: null]).status == 400
+        patchMaintenance(owner, id, caseId, [status: 'UNKNOWN']).status == 400
+        patchMaintenance(owner, id, caseId, [responsibleId: guestId]).status == 400
+        patchMaintenance(owner, id, caseId, [status: 'COMPLETED', title: 'Descartar']).status == 409
+
+        when:
+        def start = patchMaintenance(adult, id, caseId, [status: 'IN_PROGRESS', description: null])
+        def progress = body(start)
+
+        then:
+        start.status == 200
+        progress.status.asText() == 'IN_PROGRESS'
+        progress.title == original.title
+        progress.location == original.location
+        progress.createdAt == original.createdAt
+        !progress.has('description')
+        patchMaintenance(owner, id, caseId, [status: 'OPEN']).status == 409
+        patchMaintenance(owner, id, caseId, [status: 'IN_PROGRESS']).status == 409
+
+        when:
+        def finish = patchMaintenance(owner, id, caseId, [status: 'COMPLETED', location: 'Sala'])
+        def completed = body(finish)
+        def list = body(request(get('/api/v1/houses/{id}/maintenance-cases', id), guest))
+
+        then:
+        finish.status == 200
+        completed.status.asText() == 'COMPLETED'
+        completed.location.asText() == 'Sala'
+        list.size() == 1
+        list.get(0) == completed
+        patchMaintenance(adult, id, caseId, [status: 'IN_PROGRESS']).status == 409
+        jdbc.sql("SELECT count(*) FROM maintenance_outbox WHERE case_id = :id AND event_type = 'maintenance.case.updated'")
+                .param('id', UUID.fromString(caseId)).query(Long).single() == 2
+    }
+
+    private def patchMaintenance(String actor, String houseId, String id, Map data) {
+        request(patch('/api/v1/houses/{id}/maintenance-cases/{caseId}', houseId, id).with(csrf().asHeader())
+                .contentType('application/json').content(JSON.writeValueAsString(data)), actor)
+    }
+
     private def maintenance(String actor, String houseId, Map data) {
         request(post('/api/v1/houses/{id}/maintenance-cases', houseId).with(csrf().asHeader())
                 .contentType('application/json').content(JSON.writeValueAsString(data)), actor)

@@ -189,7 +189,7 @@ class HouseSocket extends TextWebSocketHandler implements HandshakeInterceptor {
     @EventListener
     public void maintenanceRegistered(MaintenanceRegistered event) {
         sendToSubscribers(event.houseId(), Map.of("type", "invalidate", "eventId", event.id(),
-                "houseId", event.houseId(), "eventType", "maintenance.case.created", "resourceId", event.caseId()));
+                "houseId", event.houseId(), "eventType", event.eventType(), "resourceId", event.caseId()));
     }
 
     private void sendToSubscribers(UUID houseId, Map<String, Object> data) {

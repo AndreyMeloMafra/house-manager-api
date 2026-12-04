@@ -10,6 +10,43 @@ import tools.jackson.databind.JsonNode;
 record MaintenanceInput(String title, String description, String location, UUID responsibleId, LocalDate plannedOn) {
     private static final Set<String> FIELDS = Set.of("title", "description", "location", "responsibleId", "plannedOn");
 
+    private static final Set<String> PATCH_FIELDS = Set.of("title", "description", "location",
+            "responsibleId", "plannedOn", "status");
+
+    static void validatePatch(JsonNode body) {
+        if (body == null || !body.isObject() || body.isEmpty()
+                || body.properties().stream().anyMatch(field -> !PATCH_FIELDS.contains(field.getKey()))) {
+            throw MaintenanceProblem.invalid("Confira os campos enviados para a manutenção.");
+        }
+    }
+
+    static MaintenanceInput edit(JsonNode body, MaintenanceService.Occurrence current) {
+        String title = body.has("title") ? text(body, "title") : current.title();
+        return new MaintenanceInput(title, optional(body, "description", current.description()),
+                optional(body, "location", current.location()),
+                body.has("responsibleId") ? responsible(nullableText(body, "responsibleId")) : current.responsibleId(),
+                body.has("plannedOn") ? date(nullableText(body, "plannedOn")) : current.plannedOn());
+    }
+
+    private static String optional(JsonNode body, String key, String current) {
+        return body.has(key) ? nullableText(body, key) : current;
+    }
+
+    private static String nullableText(JsonNode body, String key) {
+        return body.path(key).isNull() ? null : text(body, key);
+    }
+
+    static String nextState(JsonNode body, String current) {
+        if (!body.has("status")) return current;
+        String requested = text(body, "status");
+        if (!Set.of("OPEN", "IN_PROGRESS", "COMPLETED").contains(requested)) {
+            throw MaintenanceProblem.invalid("Informe um estado de manutenção válido.");
+        }
+        if (current.equals("OPEN") && requested.equals("IN_PROGRESS")
+                || current.equals("IN_PROGRESS") && requested.equals("COMPLETED")) return requested;
+        throw MaintenanceProblem.invalidTransition();
+    }
+
     static MaintenanceInput parse(JsonNode body) {
         if (body == null || !body.isObject() || body.properties().stream().anyMatch(field -> !FIELDS.contains(field.getKey()))) {
             throw MaintenanceProblem.invalid("Confira os campos enviados para a manutenção.");
