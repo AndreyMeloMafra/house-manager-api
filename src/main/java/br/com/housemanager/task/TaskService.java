@@ -24,10 +24,14 @@ class TaskService {
         this.events = events;
     }
 
-    List<Task> list(OidcUser principal, UUID house, Scope scope) {
+    TaskList list(OidcUser principal, UUID house, Scope scope) {
         UUID user = identities.resolve(principal);
-        role(house, user, false);
-        return jdbc.sql("""
+        String timeZone = jdbc.sql("""
+                SELECT h.time_zone FROM house h JOIN house_membership m ON m.house_id = h.id
+                WHERE h.id = :house AND m.user_id = :user
+                """).param("house", house).param("user", user).query(String.class).optional()
+                .orElseThrow(TaskProblem::unavailable);
+        List<Task> items = jdbc.sql("""
                 SELECT t.id, t.title, t.version, t.status, t.room, t.description,
                     t.repeat_every_days, t.next_due_on, a.ids
                 FROM house_task t
@@ -46,12 +50,13 @@ class TaskService {
                         row.getString("description"), List.of((UUID[]) row.getArray("ids").getArray()),
                         row.getObject("repeat_every_days", Integer.class), row.getObject("next_due_on", LocalDate.class)))
                 .list();
+        return new TaskList(timeZone, items);
     }
 
     @Transactional
     public Task create(OidcUser principal, UUID house, TaskInput input) {
         UUID user = identities.resolve(principal);
-        String role = role(house, user, true);
+        String role = lockMembership(house, user);
         if (!role.equals("RESIDENT") && !role.equals("CREATOR_RESIDENT")) throw TaskProblem.forbidden();
         if (!input.assigneeIds().isEmpty()) {
             int matching = jdbc.sql("""
@@ -81,19 +86,19 @@ class TaskService {
                 input.repeatEveryDays(), input.dueOn());
     }
 
-    private String role(UUID house, UUID user, boolean lock) {
-        if (lock) {
-            jdbc.sql("""
-                    SELECT h.id FROM house h JOIN house_membership m ON m.house_id = h.id
-                    WHERE h.id = :house AND m.user_id = :user FOR UPDATE OF h
-                    """).param("house", house).param("user", user).query(UUID.class).optional().orElseThrow(TaskProblem::unavailable);
-        }
+    private String lockMembership(UUID house, UUID user) {
+        jdbc.sql("""
+                SELECT h.id FROM house h JOIN house_membership m ON m.house_id = h.id
+                WHERE h.id = :house AND m.user_id = :user FOR UPDATE OF h
+                """).param("house", house).param("user", user).query(UUID.class).optional().orElseThrow(TaskProblem::unavailable);
         return jdbc.sql("SELECT role FROM house_membership WHERE house_id = :house AND user_id = :user")
                 .param("house", house).param("user", user).query(String.class).optional()
                 .orElseThrow(TaskProblem::unavailable);
     }
 
     enum Scope { MINE, UNASSIGNED, HOUSE_PENDING }
+
+    record TaskList(String timeZone, List<Task> items) {}
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
     record Task(UUID id, String title, long version, String status, String room, String description,

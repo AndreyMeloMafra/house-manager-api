@@ -630,6 +630,37 @@ class InvitationSpec extends Specification {
         body(request(get(path, id), owner)).isEmpty()
     }
 
+    def 'consulta somente tarefas abertas da casa e informa o fuso da casa ativa'() {
+        given:
+        def owner = account('criador')
+        def resident = account('morador')
+        def id = house(owner)
+        def otherHouse = house(owner)
+        def residentId = join(owner, id, resident, 'RESIDENT')
+        def path = '/api/v1/houses/{id}/tasks'
+        def done = body(task(owner, id, [title: 'Eventual concluída'])).get('id').asText()
+        assert task(owner, id, [title: 'Sem responsável']).status == 201
+        assert task(owner, id, [title: 'Apenas morador', assigneeIds: [residentId], repeatEveryDays: 3, dueOn: '2099-06-14']).status == 201
+        assert task(owner, otherHouse, [title: 'Outra casa']).status == 201
+        jdbc.sql("UPDATE house_task SET status = 'COMPLETED' WHERE id = :id")
+            .param('id', UUID.fromString(done)).update()
+        jdbc.sql("UPDATE house SET time_zone = 'America/Manaus' WHERE id = :id")
+            .param('id', UUID.fromString(id)).update()
+
+        when:
+        def response = request(get(path, id), owner)
+
+        then:
+        response.status == 200
+        response.getHeader('X-House-Time-Zone') == 'America/Manaus'
+        body(response).collect { it.get('title').asText() } == ['Apenas morador', 'Sem responsável']
+        body(response).get(0).get('nextDueOn').asText() == '2099-06-14'
+        body(response).every { it.get('status').asText() == 'OPEN' }
+        body(request(get(path, id).param('scope', 'MINE'), owner)).isEmpty()
+        body(request(get(path, id).param('scope', 'MINE'), resident)).get(0).get('title').asText() == 'Apenas morador'
+        body(request(get(path, id).param('scope', 'UNASSIGNED'), resident)).get(0).get('title').asText() == 'Sem responsável'
+    }
+
     private def task(String actor, String id, Map payload) {
         request(post('/api/v1/houses/{id}/tasks', id).with(csrf().asHeader())
             .contentType('application/json').content(JSON.writeValueAsString(payload)), actor)

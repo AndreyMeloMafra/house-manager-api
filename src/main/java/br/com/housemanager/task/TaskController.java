@@ -31,9 +31,10 @@ class TaskController {
     }
 
     @GetMapping
-    List<TaskService.Task> list(@AuthenticationPrincipal OidcUser user, @PathVariable UUID houseId,
+    ResponseEntity<List<TaskService.Task>> list(@AuthenticationPrincipal OidcUser user, @PathVariable UUID houseId,
             @RequestParam(defaultValue = "HOUSE_PENDING") TaskService.Scope scope) {
-        return tasks.list(user, houseId, scope);
+        var result = tasks.list(user, houseId, scope);
+        return ResponseEntity.ok().header("X-House-Time-Zone", result.timeZone()).body(result.items());
     }
 
     @PostMapping
