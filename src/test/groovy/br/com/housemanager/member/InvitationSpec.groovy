@@ -782,6 +782,76 @@ class InvitationSpec extends Specification {
             .contentType('application/json').content(JSON.writeValueAsString(payload)), actor)
     }
 
+    def 'registra e edita despesas de outro morador com auditoria e isolamento da casa'() {
+        given:
+        def owner = account('criador')
+        def resident = account('morador')
+        def child = account('infantil')
+        def visitor = account('visitante')
+        def id = house(owner)
+        def responsible = join(owner, id, resident, 'RESIDENT')
+        def childId = join(owner, id, child, 'CHILD_RESIDENT')
+        join(owner, id, visitor, 'VISITOR')
+        def other = house(owner)
+        def path = '/api/v1/houses/{id}/finance/expenses'
+        def payload = [description: 'Energia', category: 'Moradia', kind: 'VARIABLE', amountMinor: 16820,
+            responsibleId: responsible, shared: true, dueOn: '2027-01-10']
+
+        when:
+        def created = expense(post(path, id), owner, payload)
+        def expenseId = body(created).get('id').asText()
+        def edited = expense(patch(path + '/{expense}', id, expenseId), resident, [description: 'Energia corrigida', amountMinor: 17200])
+
+        then:
+        created.status == 201
+        edited.status == 200
+        body(edited).get('amountMinor').asLong() == 17200
+        body(edited).get('paymentStatus').asText() == 'PENDING'
+        body(edited).get('responsibleId').asText() == responsible
+        body(request(get(path, id).param('month', '2027-01'), resident)).size() == 1
+        body(request(get(path, other), owner)).isEmpty()
+        request(get(path, id).param('month', '2027-13'), owner).status == 400
+        request(get(path, id), child).status == 403
+        request(get(path, id), visitor).status == 403
+        request(get(path, id), account('externo')).status == 404
+        expense(post(path, id), visitor, payload).status == 403
+        expense(post(path, id), owner, payload + [responsibleId: childId]).status == 400
+        expense(patch(path + '/{expense}', other, expenseId), owner, [amountMinor: 10]).status == 404
+        expense(patch(path + '/{expense}', id, expenseId), owner, [amountMinor: -1]).status == 400
+        jdbc.sql("SELECT actor_id FROM finance_expense_audit WHERE expense_id = :id AND action = 'EXPENSE_EDITED'")
+            .param('id', UUID.fromString(expenseId)).query(UUID).single().toString() == responsible
+
+        when:
+        def undated = expense(patch(path + '/{expense}', id, expenseId), owner, [dueOn: null])
+
+        then:
+        undated.status == 200
+        !body(undated).has('dueOn')
+        body(undated).get('dueStatus').asText() == 'NO_DUE_DATE'
+        body(request(get(path, id).param('month', '2027-01'), owner)).isEmpty()
+        body(request(get(path, id), owner)).size() == 1
+    }
+
+    def 'recusa despesas com campos ausentes ou valores inválidos'() {
+        given:
+        def owner = account('criador')
+        def id = house(owner)
+        def path = '/api/v1/houses/{id}/finance/expenses'
+        def userId = body(request(get('/api/v1/session'), owner)).get('userId').asText()
+        def valid = [description: 'Energia', category: 'Moradia', kind: 'VARIABLE', amountMinor: 1,
+            responsibleId: userId, shared: true]
+
+        expect:
+        [[:], valid + [description:' '], valid + [kind:'INVALID'], valid + [amountMinor:1.5],
+            valid + [shared:'true'], valid + [responsibleId:'invalid'], valid + [dueOn:'2027-02-31'],
+            valid + [dueOn:null], valid + [paidOn:'2027-01-01']].every { expense(post(path, id), owner, it).status == 400 }
+        expense(post(path, id), owner, valid).status == 201
+    }
+
+    private def expense(builder, String actor, Map data) {
+        request(builder.with(csrf().asHeader()).contentType('application/json').content(JSON.writeValueAsString(data)), actor)
+    }
+
     private String house(String owner) {
         def response = request(post('/api/v1/houses').with(csrf().asHeader()).contentType('application/json')
             .content('{"name":"Casa teste"}'), owner)

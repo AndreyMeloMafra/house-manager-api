@@ -11,6 +11,7 @@ import br.com.housemanager.member.MemberRoleChanged;
 import br.com.housemanager.shopping.ShoppingItemCreated;
 import br.com.housemanager.shopping.ShoppingItemInvalidated;
 import br.com.housemanager.shopping.ShoppingItemUpdated;
+import br.com.housemanager.finance.ExpenseChanged;
 import br.com.housemanager.task.TaskChanged;
 import br.com.housemanager.task.TaskCreated;
 import org.springframework.context.event.EventListener;
@@ -171,14 +172,24 @@ class HouseSocket extends TextWebSocketHandler implements HandshakeInterceptor {
         sendToSubscribers(event.houseId(), data);
     }
 
+    @TransactionalEventListener
+    public void financeChanged(ExpenseChanged event) {
+        sendToSubscribers(event.houseId(), Map.of("type", "invalidate", "eventId", UUID.randomUUID(),
+                "houseId", event.houseId(), "eventType", "finance.expenses.changed"), true);
+    }
+
     private void sendToSubscribers(UUID houseId, Map<String, Object> data) {
+        sendToSubscribers(houseId, data, false);
+    }
+
+    private void sendToSubscribers(UUID houseId, Map<String, Object> data, boolean financeOnly) {
         for (Client client : clients.values()) {
             if (!client.houses().contains(houseId)) continue;
             try {
                 if (!client.authenticated()) {
                     client.socket().close(CloseStatus.POLICY_VIOLATION);
                 } else if (houses.canAccess(client.userId(), houseId)) {
-                    send(client, data);
+                    if (!financeOnly || houses.canAccessFinance(client.userId(), houseId)) send(client, data);
                 } else {
                     client.houses().remove(houseId);
                     send(client, Map.of("type", "error", "code", "SUBSCRIPTION_DENIED"));

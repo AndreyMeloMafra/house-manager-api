@@ -100,6 +100,10 @@ class HouseService {
         return membership(userId, houseId, false).isPresent();
     }
 
+    boolean canAccessFinance(UUID userId, UUID houseId) {
+        return membership(userId, houseId, false).map(HouseService::allowsEdit).orElse(false);
+    }
+
     private House lockAccessibleHouse(UUID userId, UUID houseId) {
         return jdbc.sql("""
                 SELECT h.id, h.name, h.street, h.number, h.complement, h.version
