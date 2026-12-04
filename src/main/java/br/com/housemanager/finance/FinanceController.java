@@ -25,43 +25,52 @@ import org.springframework.web.method.annotation.MethodArgumentTypeMismatchExcep
 import tools.jackson.databind.JsonNode;
 
 @RestController
-@RequestMapping("/api/v1/houses/{houseId}/finance/expenses")
+@RequestMapping("/api/v1/houses/{houseId}/finance")
 class FinanceController {
     private final FinanceService finance;
 
-    FinanceController(FinanceService finance) {
+    private final FinanceSummaryService summaries;
+
+    FinanceController(FinanceService finance, FinanceSummaryService summaries) {
         this.finance = finance;
+        this.summaries = summaries;
     }
 
-    @GetMapping
+    @GetMapping("/expenses")
     ResponseEntity<List<FinanceService.Expense>> list(@AuthenticationPrincipal OidcUser user, @PathVariable UUID houseId,
             @RequestParam(required = false) String month) {
         var result = finance.list(user, houseId, month);
         return ResponseEntity.ok().header("X-House-Time-Zone", result.timeZone()).body(result.items());
     }
 
-    @PostMapping
+    @PostMapping("/expenses")
     ResponseEntity<FinanceService.Expense> create(@AuthenticationPrincipal OidcUser user, @PathVariable UUID houseId,
             @RequestBody JsonNode body) {
         return ResponseEntity.status(HttpStatus.CREATED).body(finance.create(user, houseId, body));
     }
 
-    @PatchMapping("/{expenseId}")
+    @PatchMapping("/expenses/{expenseId}")
     FinanceService.Expense update(@AuthenticationPrincipal OidcUser user, @PathVariable UUID houseId,
             @PathVariable UUID expenseId, @RequestBody JsonNode body) {
         return finance.update(user, houseId, expenseId, body);
     }
 
-    @PutMapping("/{expenseId}/payment")
+    @PutMapping("/expenses/{expenseId}/payment")
     FinanceService.Expense pay(@AuthenticationPrincipal OidcUser user, @PathVariable UUID houseId,
             @PathVariable UUID expenseId, @RequestBody JsonNode body) {
         return finance.recordPayment(user, houseId, expenseId, body);
     }
 
-    @DeleteMapping("/{expenseId}/payment")
+    @DeleteMapping("/expenses/{expenseId}/payment")
     FinanceService.Expense undoPayment(@AuthenticationPrincipal OidcUser user, @PathVariable UUID houseId,
             @PathVariable UUID expenseId) {
         return finance.undoPayment(user, houseId, expenseId);
+    }
+
+    @GetMapping("/summary")
+    FinanceSummaryService.Summary summary(@AuthenticationPrincipal OidcUser user, @PathVariable UUID houseId,
+            @RequestParam String month) {
+        return summaries.read(user, houseId, month);
     }
 
     @ExceptionHandler(FinanceProblem.class)

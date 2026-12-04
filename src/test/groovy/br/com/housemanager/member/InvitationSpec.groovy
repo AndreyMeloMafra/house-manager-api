@@ -899,6 +899,95 @@ class InvitationSpec extends Specification {
             .param('id', UUID.fromString(expenseId)).query(UUID).list()*.toString() == [payer]
     }
 
+    def 'resume somente o mês da casa e rateia cada despesa por sobras em centavos'() {
+        given:
+        def owner = account('criador')
+        def resident = account('morador')
+        def third = account('terceiro')
+        def visitor = account('visitante')
+        def id = house(owner)
+        def other = house(owner)
+        def ownerId = body(request(get('/api/v1/session'), owner)).get('userId').asText()
+        def residentId = join(owner, id, resident, 'RESIDENT')
+        def thirdId = join(owner, id, third, 'RESIDENT')
+        join(owner, id, visitor, 'VISITOR')
+        def expenses = '/api/v1/houses/{id}/finance/expenses'
+        def summary = '/api/v1/houses/{id}/finance/summary'
+        def base = [description: 'Conta', category: 'Moradia', kind: 'FIXED', responsibleId: ownerId,
+            shared: true, amountMinor: 100, dueOn: '2027-01-10']
+        def paidExpense = body(expense(post(expenses, id), owner, base)).get('id').asText()
+        assert expense(post(expenses, id), owner, base + [amountMinor: 1, responsibleId: residentId]).status == 201
+        assert expense(post(expenses, id), owner, base + [amountMinor: 20, shared: false, responsibleId: thirdId]).status == 201
+        assert expense(post(expenses, id), owner, base + [amountMinor: 99, dueOn: '2027-02-10']).status == 201
+        assert expense(post(expenses, id), owner, base.findAll { key, value -> key != 'dueOn' }).status == 201
+        assert expense(put(expenses + '/{expense}/payment', id, paidExpense), resident, [paidOn: '2027-02-01']).status == 200
+        income(id, ownerId, '2027-01-01', 100000L)
+        income(id, thirdId, '2027-01-01', 0L)
+        income(other, ownerId, '2027-01-01', 900000L)
+        income(id, residentId, '2027-02-01', 888L)
+
+        when:
+        def pending = body(request(get(summary, id).param('month', '2027-01'), owner))
+        def pendingRows = allocations(pending)
+
+        then:
+        pending.get('allocationPendingReason').asText() == 'MISSING_INCOME'
+        pending.get('incomeMinor').asLong() == 100000
+        pendingRows[residentId].get('incomeMinor').isNull()
+        pendingRows[thirdId].get('incomeMinor').asLong() == 0
+        pendingRows[thirdId].get('individualOwedMinor').asInt() == 20
+        pendingRows[thirdId].get('owedMinor').isNull()
+        pendingRows[ownerId].get('sharedOwedMinor').isNull()
+
+        when:
+        income(id, residentId, '2027-01-01', 200000L)
+        def report = body(request(get(summary, id).param('month', '2027-01'), resident))
+        def rows = allocations(report)
+
+        then:
+        report.get('allocationStatus').asText() == 'READY'
+        !report.has('allocationPendingReason')
+        report.get('incomeMinor').asLong() == 300000
+        report.get('expensesMinor').asLong() == 121
+        report.get('paidMinor').asLong() == 100
+        report.get('pendingMinor').asLong() == 21
+        report.get('balanceMinor').asLong() == 299879
+        rows[ownerId].get('sharedOwedMinor').asInt() == 33
+        rows[ownerId].get('responsibleMinor').asInt() == 100
+        rows[residentId].get('sharedOwedMinor').asInt() == 68
+        rows[residentId].get('responsibleMinor').asInt() == 1
+        rows[thirdId].get('sharedOwedMinor').asInt() == 0
+        rows[thirdId].get('owedMinor').asInt() == 20
+        request(get(summary, id).param('month', '2027-01'), visitor).status == 403
+        request(get(summary, id).param('month', '2027-15'), owner).status == 400
+        request(get(summary, other).param('month', '2027-01'), resident).status == 404
+
+        when:
+        [ownerId, residentId].each { income(id, it, '2027-03-01', 1L) }
+        income(id, thirdId, '2027-03-01', 0L)
+        assert expense(post(expenses, id), owner, base + [amountMinor: 1, dueOn: '2027-03-10']).status == 201
+        def tied = allocations(body(request(get(summary, id).param('month', '2027-03'), owner)))
+        [ownerId, residentId, thirdId].each { income(id, it, '2027-04-01', 0L) }
+        def zero = body(request(get(summary, id).param('month', '2027-04'), owner))
+
+        then:
+        tied[[ownerId, residentId].min()].get('sharedOwedMinor').asInt() == 1
+        tied[[ownerId, residentId].max()].get('sharedOwedMinor').asInt() == 0
+        zero.get('allocationPendingReason').asText() == 'ZERO_TOTAL_INCOME'
+    }
+
+    private void income(String house, String user, String month, long amount) {
+        jdbc.sql("""
+            INSERT INTO finance_income (house_id, user_id, month_start, amount_minor)
+            VALUES (:house, :user, :month, :amount)
+            """).param('house', UUID.fromString(house)).param('user', UUID.fromString(user))
+            .param('month', java.time.LocalDate.parse(month)).param('amount', amount).update()
+    }
+
+    private static Map allocations(report) {
+        report.get('allocations').collectEntries { [it.get('userId').asText(), it] }
+    }
+
     private def expense(builder, String actor, Map data) {
         request(builder.with(csrf().asHeader()).contentType('application/json').content(JSON.writeValueAsString(data)), actor)
     }
