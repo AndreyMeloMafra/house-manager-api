@@ -26,6 +26,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 @AutoConfigureMockMvc
 class InvitationSpec extends Specification {
     static final JsonMapper JSON = JsonMapper.builder().build()
+    static final Set<String> refused = java.util.concurrent.ConcurrentHashMap.newKeySet()
     static PostgreSQLContainer postgres
 
     @Autowired MockMvc mvc
@@ -45,7 +46,7 @@ class InvitationSpec extends Specification {
         return new InvitationMailer('', 587, '', '', true, '', 'http://localhost:8081/') {
             @Override
             void send(String recipient, String name, UUID id) {
-                if (recipient.startsWith('falha+')) throw InvitationProblem.delivery()
+                if (recipient.startsWith('falha+') || refused.contains(recipient)) throw InvitationProblem.delivery()
                 assert name == 'Casa teste'
                 assert id != null
             }
@@ -136,6 +137,65 @@ class InvitationSpec extends Specification {
         invite(owner, id, guest, 'CHILD_RESIDENT').status == 201
         request(delete('/api/v1/houses/{id}', id).with(csrf().asHeader()), owner).status == 204
         request(get('/api/v1/invitations/{id}', expired), guest).status == 404
+    }
+
+    def 'reenviar expiração renova o prazo e invalida o link anterior uma única vez'() {
+        given:
+        def owner = account('criador')
+        def guest = account('convidado')
+        def houseId = house(owner)
+        def current = body(invite(owner, houseId, guest, 'VISITOR')).get('id').asText()
+        jdbc.sql("UPDATE house_invitation SET expires_at = now() - interval '1 day' WHERE id = :id")
+            .param('id', UUID.fromString(current)).update()
+        def route = '/api/v1/houses/{houseId}/invitations'
+        def pool = Executors.newFixedThreadPool(2)
+        def snapshot = body(request(get(route, houseId), owner))
+
+        when:
+        def a = pool.submit({ resend(owner, houseId, current) } as java.util.concurrent.Callable)
+        def b = pool.submit({ resend(owner, houseId, current) } as java.util.concurrent.Callable)
+        def responses = [a.get(), b.get()].sort { it.status }
+        def renewed = body(responses[0])
+        def newId = renewed.get('id').asText()
+        def expires = java.time.OffsetDateTime.parse(renewed.get('expiresAt').asText())
+        def cutoff = java.time.OffsetDateTime.now().plusDays(7).minusMinutes(1)
+
+        then:
+        snapshot.get(0).get('status').asText() == 'EXPIRED'
+        responses*.status == [201, 409]
+        newId != current
+        renewed.get('role').asText() == 'VISITOR'
+        expires.isAfter(cutoff)
+        request(post('/api/v1/invitations/{id}/accept', current).with(csrf().asHeader()), guest).status == 409
+        request(post('/api/v1/invitations/{id}/accept', newId).with(csrf().asHeader()), guest).status == 200
+        request(get(route, houseId), guest).status == 403
+        resend(guest, houseId, newId).status == 403
+        resend(owner, houseId, newId).status == 409
+
+        cleanup:
+        pool?.shutdownNow()
+    }
+
+    def 'falha no SMTP no reenvio mantém o convite pendente anterior'() {
+        given:
+        def owner = account('criador')
+        def guest = account('convidado')
+        def houseId = house(owner)
+        def current = body(invite(owner, houseId, guest, 'RESIDENT')).get('id').asText()
+        refused.add(guest)
+
+        expect:
+        resend(owner, houseId, current).status == 500
+        body(request(get('/api/v1/houses/{id}/invitations', houseId), owner)).size() == 1
+        request(get('/api/v1/invitations/{id}', current), guest).status == 200
+
+        cleanup:
+        refused.remove(guest)
+    }
+
+    private def resend(String owner, String houseId, String invitationId) {
+        request(post('/api/v1/houses/{houseId}/invitations/{id}/resend', houseId, invitationId)
+            .with(csrf().asHeader()), owner)
     }
 
     def 'recusa e-mail e papel inválidos e reverte o convite quando SMTP falha'() {

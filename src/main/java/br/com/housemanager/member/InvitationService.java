@@ -42,18 +42,56 @@ class InvitationService {
         String role = body.path("role").asText();
         if (!ROLES.contains(role)) throw InvitationProblem.invalid("Escolha um papel inicial válido.");
         String email = validateEmail(body.path("recipientEmail").asText());
+        ensureNotMember(houseId, email);
+        OffsetDateTime now = now();
+        jdbc.sql("""
+                UPDATE house_invitation SET status = 'EXPIRED'
+                WHERE house_id = :houseId AND recipient_email = :email AND status = 'PENDING' AND expires_at <= :now
+                """).param("houseId", houseId).param("email", email).param("now", now).update();
+        return issue(actor, houseId, houseName, email, role, now);
+    }
+
+    public List<SentInvite> sent(OidcUser principal, UUID houseId) {
+        UUID actor = identities.resolve(principal);
+        if (!SENDERS.contains(role(actor, houseId))) throw InvitationProblem.forbidden();
+        return jdbc.sql("""
+                SELECT id, recipient_email, role,
+                    CASE WHEN status = 'PENDING' AND expires_at <= :now THEN 'EXPIRED' ELSE status END AS status,
+                    expires_at FROM house_invitation WHERE house_id = :houseId
+                ORDER BY created_at DESC, id
+                """).param("houseId", houseId).param("now", now()).query(SentInvite.class).list();
+    }
+
+    @Transactional
+    public Invite resend(OidcUser principal, UUID houseId, UUID id) {
+        UUID actor = identities.resolve(principal);
+        String houseName = lockHouse(houseId);
+        if (!SENDERS.contains(role(actor, houseId))) throw InvitationProblem.forbidden();
+        Entry invitation = jdbc.sql("""
+                SELECT house_id, recipient_email, role, status, expires_at, created_by_user_id, accepted_by_user_id
+                FROM house_invitation WHERE house_id = :houseId AND id = :id FOR UPDATE
+                """).param("houseId", houseId).param("id", id).query(Entry.class).optional()
+                .orElseThrow(InvitationProblem::unavailable);
+        if (!"PENDING".equals(invitation.status()) && !"EXPIRED".equals(invitation.status())) {
+            throw InvitationProblem.conflict("Somente convites pendentes ou expirados podem ser reenviados.");
+        }
+        ensureNotMember(houseId, invitation.recipientEmail());
+
+        jdbc.sql("UPDATE house_invitation SET status = 'SUPERSEDED' WHERE id = :id")
+                .param("id", id).update();
+        return issue(actor, houseId, houseName, invitation.recipientEmail(), invitation.role(), now());
+    }
+
+    private void ensureNotMember(UUID houseId, String email) {
         if (jdbc.sql("""
                 SELECT EXISTS (SELECT 1 FROM house_membership m JOIN app_user u ON u.id = m.user_id
                     WHERE m.house_id = :houseId AND u.verified_email = :email)
                 """).param("houseId", houseId).param("email", email).query(Boolean.class).single()) {
             throw InvitationProblem.conflict("Essa pessoa já está vinculada à casa.");
         }
+    }
 
-        OffsetDateTime now = now();
-        jdbc.sql("""
-                UPDATE house_invitation SET status = 'EXPIRED'
-                WHERE house_id = :houseId AND recipient_email = :email AND status = 'PENDING' AND expires_at <= :now
-                """).param("houseId", houseId).param("email", email).param("now", now).update();
+    private Invite issue(UUID actor, UUID houseId, String houseName, String email, String role, OffsetDateTime now) {
         UUID id = UUID.randomUUID();
         OffsetDateTime expiresAt = now.plusDays(7);
         int inserted = jdbc.sql("""
@@ -177,6 +215,7 @@ class InvitationService {
     private record Entry(UUID houseId, String recipientEmail, String role, String status, OffsetDateTime expiresAt,
             UUID createdByUserId, UUID acceptedByUserId) {}
     record Invite(UUID id, UUID houseId, String role, String status, OffsetDateTime expiresAt) {}
+    record SentInvite(UUID id, String recipientEmail, String role, String status, OffsetDateTime expiresAt) {}
     record Preview(String houseName, String senderName, String role, OffsetDateTime expiresAt) {}
     record Member(UUID userId, String displayName, String role) {}
 }

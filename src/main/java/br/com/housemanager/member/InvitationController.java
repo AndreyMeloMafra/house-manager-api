@@ -34,6 +34,17 @@ class InvitationController {
         return ResponseEntity.status(HttpStatus.CREATED).body(invitations.create(user, houseId, body));
     }
 
+    @GetMapping("/houses/{houseId}/invitations")
+    List<InvitationService.SentInvite> sent(@AuthenticationPrincipal OidcUser user, @PathVariable UUID houseId) {
+        return invitations.sent(user, houseId);
+    }
+
+    @PostMapping("/houses/{houseId}/invitations/{id}/resend")
+    ResponseEntity<InvitationService.Invite> resend(@AuthenticationPrincipal OidcUser user,
+            @PathVariable UUID houseId, @PathVariable UUID id) {
+        return ResponseEntity.status(HttpStatus.CREATED).body(invitations.resend(user, houseId, id));
+    }
+
     @GetMapping("/invitations/{id}")
     InvitationService.Preview preview(@AuthenticationPrincipal OidcUser user, @PathVariable UUID id) {
         return invitations.preview(user, id);
