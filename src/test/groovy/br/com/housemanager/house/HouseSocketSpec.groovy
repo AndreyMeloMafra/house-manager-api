@@ -1,5 +1,6 @@
 package br.com.housemanager.house
 
+import br.com.housemanager.member.MemberRoleChanged
 import org.springframework.http.server.ServletServerHttpRequest
 import org.springframework.http.server.ServletServerHttpResponse
 import org.springframework.mock.web.MockHttpServletRequest
@@ -104,6 +105,23 @@ class HouseSocketSpec extends Specification {
         received.size() == 1
         received[0].get('eventType').asText() == 'house.deleted'
         received[0].get('eventId').asText() == id.toString()
+    }
+
+    def 'avisa a casa correta quando o papel é alterado'() {
+        given:
+        connect()
+        command('subscribe')
+        def target = UUID.randomUUID()
+
+        when:
+        handler.roleChanged(new MemberRoleChanged(UUID.randomUUID(), target))
+        handler.roleChanged(new MemberRoleChanged(houseId, target))
+
+        then:
+        received.size() == 2
+        received.last().get('eventType').asText() == 'house.member.role_changed'
+        received.last().get('resourceId').asText() == target.toString()
+        received.last().get('role') == null
     }
 
     def 'recusa assinatura sem vínculo e encerra após perda da sessão'() {

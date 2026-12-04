@@ -13,6 +13,7 @@ import org.springframework.security.oauth2.core.oidc.user.OidcUser;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -59,6 +60,12 @@ class InvitationController {
     ResponseEntity<Void> decline(@AuthenticationPrincipal OidcUser user, @PathVariable UUID id) {
         invitations.decline(user, id);
         return ResponseEntity.noContent().build();
+    }
+
+    @PatchMapping("/houses/{houseId}/members/{userId}/role")
+    InvitationService.Member changeRole(@AuthenticationPrincipal OidcUser user, @PathVariable UUID houseId,
+            @PathVariable UUID userId, @RequestBody JsonNode body) {
+        return invitations.changeRole(user, houseId, userId, body);
     }
 
     @GetMapping("/houses/{houseId}/members")

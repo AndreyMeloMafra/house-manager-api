@@ -21,6 +21,7 @@ import static org.springframework.security.test.web.servlet.request.SecurityMock
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch
 
 @SpringBootTest(classes = HouseManagerApplication)
 @AutoConfigureMockMvc
@@ -196,6 +197,53 @@ class InvitationSpec extends Specification {
     private def resend(String owner, String houseId, String invitationId) {
         request(post('/api/v1/houses/{houseId}/invitations/{id}/resend', houseId, invitationId)
             .with(csrf().asHeader()), owner)
+    }
+
+    def 'morador promove outro membro infantil e preserva os papéis protegidos'() {
+        given:
+        def owner = account('criador')
+        def resident = account('morador')
+        def child = account('infantil')
+        def guest = account('visitante')
+        def houseId = house(owner)
+        def residentId = join(owner, houseId, resident, 'RESIDENT')
+        def childId = join(owner, houseId, child, 'CHILD_RESIDENT')
+        def guestId = join(owner, houseId, guest, 'VISITOR')
+        def ownerId = body(request(get('/api/v1/session'), owner)).get('userId').asText()
+
+        expect:
+        roleChange(child, houseId, guestId, 'RESIDENT').status == 403
+        roleChange(guest, houseId, childId, 'RESIDENT').status == 403
+        roleChange(owner, houseId, ownerId, 'RESIDENT').status == 403
+        roleChange(owner, houseId, guestId, 'RESIDENT').status == 409
+        roleChange(owner, houseId, childId, 'CREATOR_RESIDENT').status == 400
+        roleChange(owner, houseId, childId, 'VISITOR').status == 409
+        roleChange(resident, houseId, ownerId, 'RESIDENT').status == 409
+        roleChange(owner, houseId, UUID.randomUUID().toString(), 'RESIDENT').status == 404
+
+        when:
+        def promoted = roleChange(resident, houseId, childId, 'RESIDENT')
+        def list = body(request(get('/api/v1/houses/{id}/members', houseId), owner))
+
+        then:
+        promoted.status == 200
+        body(promoted).get('userId').asText() == childId
+        body(promoted).get('role').asText() == 'RESIDENT'
+        list.find { row -> row.get('userId').asText() == childId }.get('role').asText() == 'RESIDENT'
+        roleChange(owner, houseId, childId, 'RESIDENT').status == 409
+        list.find { row -> row.get('userId').asText() == residentId }.get('role').asText() == 'RESIDENT'
+    }
+
+    private String join(String owner, String houseId, String recipient, String role) {
+        def inviteId = body(invite(owner, houseId, recipient, role)).get('id').asText()
+        def accepted = request(post('/api/v1/invitations/{id}/accept', inviteId).with(csrf().asHeader()), recipient)
+        assert accepted.status == 200
+        body(accepted).get('userId').asText()
+    }
+
+    private def roleChange(String actor, String houseId, String target, String role) {
+        request(patch('/api/v1/houses/{houseId}/members/{target}/role', houseId, target).with(csrf().asHeader())
+            .contentType('application/json').content(JSON.writeValueAsString([role: role])), actor)
     }
 
     def 'recusa e-mail e papel inválidos e reverte o convite quando SMTP falha'() {

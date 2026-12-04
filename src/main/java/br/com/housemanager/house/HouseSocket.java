@@ -6,6 +6,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
+import br.com.housemanager.member.MemberRoleChanged;
 import jakarta.servlet.http.HttpSession;
 import org.springframework.http.server.ServerHttpRequest;
 import org.springframework.http.server.ServerHttpResponse;
@@ -105,15 +106,26 @@ class HouseSocket extends TextWebSocketHandler implements HandshakeInterceptor {
         Map<String, Object> data = Map.of("type", "invalidate", "eventId", UUID.randomUUID(),
                 "houseId", event.houseId(), "eventType", "house.updated",
                 "resourceId", event.houseId(), "version", event.version());
+        sendToSubscribers(event.houseId(), data);
+    }
+
+    @TransactionalEventListener
+    public void roleChanged(MemberRoleChanged event) {
+        sendToSubscribers(event.houseId(), Map.of("type", "invalidate", "eventId", UUID.randomUUID(),
+                "houseId", event.houseId(), "eventType", "house.member.role_changed",
+                "resourceId", event.userId()));
+    }
+
+    private void sendToSubscribers(UUID houseId, Map<String, Object> data) {
         for (Client client : clients.values()) {
-            if (!client.houses().contains(event.houseId())) continue;
+            if (!client.houses().contains(houseId)) continue;
             try {
                 if (!client.authenticated()) {
                     client.socket().close(CloseStatus.POLICY_VIOLATION);
-                } else if (houses.canAccess(client.userId(), event.houseId())) {
+                } else if (houses.canAccess(client.userId(), houseId)) {
                     send(client, data);
                 } else {
-                    client.houses().remove(event.houseId());
+                    client.houses().remove(houseId);
                     send(client, Map.of("type", "error", "code", "SUBSCRIPTION_DENIED"));
                 }
             } catch (IOException | RuntimeException failure) {

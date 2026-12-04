@@ -10,6 +10,7 @@ import java.util.UUID;
 import br.com.housemanager.session.UserIdentityRepository;
 import jakarta.mail.internet.AddressException;
 import jakarta.mail.internet.InternetAddress;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.oauth2.core.oidc.user.OidcUser;
 import org.springframework.stereotype.Service;
@@ -23,11 +24,14 @@ class InvitationService {
     private final JdbcClient jdbc;
     private final UserIdentityRepository identities;
     private final InvitationMailer mailer;
+    private final ApplicationEventPublisher events;
 
-    InvitationService(JdbcClient jdbc, UserIdentityRepository identities, InvitationMailer mailer) {
+    InvitationService(JdbcClient jdbc, UserIdentityRepository identities, InvitationMailer mailer,
+            ApplicationEventPublisher events) {
         this.jdbc = jdbc;
         this.identities = identities;
         this.mailer = mailer;
+        this.events = events;
     }
 
     @Transactional
@@ -144,6 +148,33 @@ class InvitationService {
         Entry invitation = recipient(principal, id, true);
         ensurePending(invitation);
         jdbc.sql("UPDATE house_invitation SET status = 'DECLINED' WHERE id = :id").param("id", id).update();
+    }
+
+    @Transactional
+    public Member changeRole(OidcUser principal, UUID houseId, UUID targetId, JsonNode body) {
+        UUID actor = identities.resolve(principal);
+        lockHouse(houseId);
+        if (!SENDERS.contains(role(actor, houseId)) || actor.equals(targetId)) throw InvitationProblem.forbidden();
+
+        if (body == null || !body.isObject() || body.size() != 1 || !body.path("role").isTextual()
+                || !ROLES.contains(body.path("role").asText())) {
+            throw InvitationProblem.invalid("Informe um papel válido. Morador criador é reservado ao criador.");
+        }
+
+        Member target = member(targetId, houseId).orElseThrow(InvitationProblem::missingMember);
+        if ("VISITOR".equals(target.role())) {
+            throw InvitationProblem.conflict("Para promover um visitante, remova o vínculo e envie um novo convite.");
+        }
+        if (!"CHILD_RESIDENT".equals(target.role()) || !"RESIDENT".equals(body.path("role").asText())) {
+            throw InvitationProblem.conflict("A única alteração permitida é de Morador infantil para Morador.");
+        }
+        int updated = jdbc.sql("""
+                UPDATE house_membership SET role = 'RESIDENT'
+                WHERE house_id = :house AND user_id = :user AND role = 'CHILD_RESIDENT'
+                """).param("house", houseId).param("user", targetId).update();
+        if (updated == 0) throw InvitationProblem.conflict("O papel já foi alterado. Atualize a lista de moradores.");
+        events.publishEvent(new MemberRoleChanged(houseId, targetId));
+        return new Member(target.userId(), target.displayName(), "RESIDENT");
     }
 
     public List<Member> list(OidcUser principal, UUID houseId) {

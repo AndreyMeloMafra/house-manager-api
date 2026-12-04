@@ -20,6 +20,10 @@ final class InvitationProblem extends RuntimeException {
         return new InvitationProblem(HttpStatus.NOT_FOUND, "INVITATION_UNAVAILABLE", "O convite ou a casa está indisponível.");
     }
 
+    static InvitationProblem missingMember() {
+        return new InvitationProblem(HttpStatus.NOT_FOUND, "MEMBER_UNAVAILABLE", "A pessoa não tem vínculo com esta casa.");
+    }
+
     static InvitationProblem forbidden() {
         return new InvitationProblem(HttpStatus.FORBIDDEN, "INVITATION_FORBIDDEN", "Sua conta não tem permissão para esta ação.");
     }
