@@ -13,6 +13,7 @@ import org.springframework.security.oauth2.core.oidc.user.OidcUser;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -46,6 +47,14 @@ class TaskController {
             @RequestBody JsonNode body) {
         var task = tasks.create(user, houseId, TaskInput.parse(body));
         return ResponseEntity.status(HttpStatus.CREATED).eTag(Long.toString(task.version())).body(task);
+    }
+
+    @PatchMapping("/{taskId}")
+    ResponseEntity<TaskService.Task> update(@AuthenticationPrincipal OidcUser user, @PathVariable UUID houseId,
+            @PathVariable UUID taskId, @RequestHeader(value = "If-Match", required = false) String version,
+            @RequestBody JsonNode body) {
+        var task = tasks.update(user, houseId, taskId, version, body);
+        return ResponseEntity.ok().eTag(TaskService.etag(task)).body(task);
     }
 
     @PostMapping("/{taskId}/completions")

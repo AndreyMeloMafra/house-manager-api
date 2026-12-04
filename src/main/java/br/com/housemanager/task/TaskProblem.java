@@ -31,4 +31,13 @@ final class TaskProblem extends RuntimeException {
     static TaskProblem conflict(String detail) {
         return new TaskProblem(HttpStatus.CONFLICT, "TASK_COMPLETION_CONFLICT", detail);
     }
+
+    static TaskProblem versionRequired() {
+        return new TaskProblem(HttpStatus.PRECONDITION_REQUIRED, "TASK_VERSION_REQUIRED", "Informe a versão da tarefa.");
+    }
+
+    static TaskProblem versionMismatch() {
+        return new TaskProblem(HttpStatus.PRECONDITION_FAILED, "TASK_VERSION_MISMATCH",
+                "A tarefa mudou em outra sessão. Volte à lista para consultar a versão atual.");
+    }
 }

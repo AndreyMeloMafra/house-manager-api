@@ -4,6 +4,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 
 import br.com.housemanager.session.UserIdentityRepository;
@@ -13,6 +14,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.oauth2.core.oidc.user.OidcUser;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.databind.JsonNode;
 
 @Service
 class TaskService {
@@ -59,15 +61,7 @@ class TaskService {
     @Transactional
     public Task create(OidcUser principal, UUID house, TaskInput input) {
         UUID user = authorizeWrite(principal, house);
-        if (!input.assigneeIds().isEmpty()) {
-            int matching = jdbc.sql("""
-                    SELECT count(*) FROM house_membership
-                    WHERE house_id = :house AND user_id IN (:ids) AND role <> 'VISITOR'
-                    """).param("house", house).param("ids", input.assigneeIds()).query(Integer.class).single();
-            if (matching != input.assigneeIds().size()) {
-                throw TaskProblem.invalid("Selecione somente moradores com vínculo ativo nesta casa.");
-            }
-        }
+        validateAssignees(house, input.assigneeIds());
 
         UUID taskId = UUID.randomUUID();
         jdbc.sql("""
@@ -77,12 +71,58 @@ class TaskService {
                 """).param("id", taskId).param("house", house).param("user", user).param("title", input.title())
                 .param("room", input.room()).param("description", input.description())
                 .param("repeat", input.repeatEveryDays()).param("due", input.dueOn()).update();
-        for (UUID assignee : input.assigneeIds()) {
+        insertAssignees(house, taskId, input.assigneeIds());
+        events.publishEvent(new TaskCreated(house, taskId, 1));
+        return find(house, taskId);
+    }
+
+    @Transactional
+    public Task update(OidcUser principal, UUID house, UUID taskId, String version, JsonNode body) {
+        authorizeWrite(principal, house);
+        Task current = find(house, taskId);
+        if (version == null || version.isBlank()) throw TaskProblem.versionRequired();
+        if (!etag(current).equals(version.trim())) throw TaskProblem.versionMismatch();
+        TaskInput input = TaskInput.patch(body, current);
+        validateAssignees(house, input.assigneeIds());
+        boolean changedAssignees = !Set.copyOf(current.assigneeIds()).equals(Set.copyOf(input.assigneeIds()));
+        jdbc.sql("""
+                UPDATE house_task SET title = :title, room = :room, description = :description,
+                    repeat_every_days = :repeat, next_due_on = :due, version = version + 1
+                WHERE house_id = :house AND id = :id
+                """).param("title", input.title()).param("room", input.room()).param("description", input.description())
+                .param("repeat", input.repeatEveryDays()).param("due", input.dueOn())
+                .param("house", house).param("id", taskId).update();
+        if (changedAssignees) {
+            jdbc.sql("DELETE FROM house_task_assignee WHERE house_id = :house AND task_id = :task")
+                    .param("house", house).param("task", taskId).update();
+            insertAssignees(house, taskId, input.assigneeIds());
+        }
+        Task updated = find(house, taskId);
+        events.publishEvent(new TaskChanged(house, taskId, updated.version()));
+        return updated;
+    }
+
+    static String etag(Task task) {
+        return "\"" + task.version() + "\"";
+    }
+
+    private void validateAssignees(UUID house, List<UUID> ids) {
+        if (!ids.isEmpty()) {
+            int matching = jdbc.sql("""
+                    SELECT count(*) FROM house_membership
+                    WHERE house_id = :house AND user_id IN (:ids) AND role <> 'VISITOR'
+                    """).param("house", house).param("ids", ids).query(Integer.class).single();
+            if (matching != ids.size()) {
+                throw TaskProblem.invalid("Selecione somente moradores com vínculo ativo nesta casa.");
+            }
+        }
+    }
+
+    private void insertAssignees(UUID house, UUID taskId, List<UUID> ids) {
+        for (UUID assignee : ids) {
             jdbc.sql("INSERT INTO house_task_assignee (house_id, task_id, user_id) VALUES (:house, :task, :user)")
                     .param("house", house).param("task", taskId).param("user", assignee).update();
         }
-        events.publishEvent(new TaskCreated(house, taskId, 1));
-        return find(house, taskId);
     }
 
     Task find(UUID house, UUID id) {

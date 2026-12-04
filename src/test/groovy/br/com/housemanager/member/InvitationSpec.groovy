@@ -852,6 +852,58 @@ class InvitationSpec extends Specification {
         request(builder.with(csrf().asHeader()).contentType('application/json').content(JSON.writeValueAsString(data)), actor)
     }
 
+    def 'altera os dados e responsáveis da tarefa sem duplicar ou perder a versão confirmada'() {
+        given:
+        def owner = account('criador')
+        def resident = account('morador')
+        def guest = account('visitante')
+        def id = house(owner)
+        def other = house(owner)
+        def residentId = join(owner, id, resident, 'RESIDENT')
+        join(owner, id, guest, 'VISITOR')
+        def taskId = body(task(owner, id, [title: 'Fogão', room: 'Cozinha', description: 'Grade',
+            repeatEveryDays: 7, dueOn: '2027-01-06'])).get('id').asText()
+
+        when:
+        def updated = editTask(resident, id, taskId, '"1"', [title: 'Lavar banheiros', room: null,
+            description: null, repeatEveryDays: 5, dueOn: '2027-01-09', assigneeIds: [residentId]])
+
+        then:
+        updated.status == 200
+        updated.getHeader('ETag') == '"2"'
+        body(updated).get('id').asText() == taskId
+        body(updated).get('title').asText() == 'Lavar banheiros'
+        body(updated).get('assigneeIds').get(0).asText() == residentId
+        body(updated).get('repeatEveryDays').asInt() == 5
+        body(updated).get('nextDueOn').asText() == '2027-01-09'
+        !body(updated).has('room')
+        !body(updated).has('description')
+        editTask(owner, id, taskId, null, [title: 'Sem versão']).status == 428
+        editTask(owner, id, taskId, '"1"', [title: 'Antiga']).status == 412
+        editTask(owner, id, taskId, '"2"', [title: ' ']).status == 400
+        editTask(owner, id, taskId, '"2"', [repeatEveryDays: 0]).status == 400
+        editTask(owner, id, taskId, '"2"', [assigneeIds: [UUID.randomUUID().toString()]]).status == 400
+        editTask(guest, id, taskId, '"2"', [title: 'Sem permissão']).status == 403
+        editTask(owner, other, taskId, '"2"', [title: 'Outra casa']).status == 404
+        body(request(get('/api/v1/houses/{id}/tasks', id), owner)).get(0) == body(updated)
+
+        when:
+        def cleared = editTask(owner, id, taskId, '"2"', [repeatEveryDays: null, dueOn: null, assigneeIds: []])
+
+        then:
+        cleared.status == 200
+        !body(cleared).has('repeatEveryDays')
+        !body(cleared).has('nextDueOn')
+        body(request(get('/api/v1/houses/{id}/tasks', id).param('scope', 'UNASSIGNED'), owner)).size() == 1
+    }
+
+    private def editTask(String actor, String houseId, String taskId, String etag, Map data) {
+        def builder = patch('/api/v1/houses/{id}/tasks/{task}', houseId, taskId).with(csrf().asHeader())
+            .contentType('application/json').content(JSON.writeValueAsString(data))
+        if (etag != null) builder.header('If-Match', etag)
+        request(builder, actor)
+    }
+
     private String house(String owner) {
         def response = request(post('/api/v1/houses').with(csrf().asHeader()).contentType('application/json')
             .content('{"name":"Casa teste"}'), owner)

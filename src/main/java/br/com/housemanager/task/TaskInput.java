@@ -8,6 +8,7 @@ import java.util.Set;
 import java.util.UUID;
 
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.JsonNodeFactory;
 
 record TaskInput(String title, String room, String description, Integer repeatEveryDays, LocalDate dueOn,
         List<UUID> assigneeIds) {
@@ -22,6 +23,30 @@ record TaskInput(String title, String room, String description, Integer repeatEv
         if (title == null) throw TaskProblem.invalid("Informe o título da tarefa.");
         return new TaskInput(title, text(body, "room"), text(body, "description"),
                 frequency(body.path("repeatEveryDays")), dueDate(text(body, "dueOn")), assignees(body.path("assigneeIds")));
+    }
+
+    static TaskInput patch(JsonNode body, TaskService.Task current) {
+        if (body == null || !body.isObject() || body.isEmpty()
+                || body.properties().stream().anyMatch(property -> !FIELDS.contains(property.getKey()))) {
+            throw TaskProblem.invalid("Informe os campos da tarefa que deseja alterar.");
+        }
+        var fields = JsonNodeFactory.instance.objectNode();
+        fields.put("title", current.title());
+        if (current.room() != null) fields.put("room", current.room());
+        if (current.description() != null) fields.put("description", current.description());
+        if (current.repeatEveryDays() != null) fields.put("repeatEveryDays", current.repeatEveryDays());
+        if (current.nextDueOn() != null) fields.put("dueOn", current.nextDueOn().toString());
+        var assignees = fields.putArray("assigneeIds");
+        current.assigneeIds().forEach(id -> assignees.add(id.toString()));
+        body.properties().forEach(property -> {
+            String key = property.getKey();
+            if (property.getValue().isNull() && Set.of("room", "description", "repeatEveryDays", "dueOn").contains(key)) {
+                fields.remove(key);
+            } else {
+                fields.set(key, property.getValue());
+            }
+        });
+        return parse(fields);
     }
 
     private static String text(JsonNode body, String name) {
