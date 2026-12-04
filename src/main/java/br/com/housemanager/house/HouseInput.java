@@ -10,20 +10,33 @@ record HouseInput(String name, String street, String number, String complement) 
     private static final Set<String> FIELDS = Set.of("name", "street", "number", "complement");
 
     static HouseInput from(JsonNode body) {
+        return merge(body, new HouseInput(null, null, null, null));
+    }
+
+    static HouseInput patch(JsonNode body, HouseService.House current) {
+        if (body != null && body.isObject() && body.isEmpty()) {
+            throw HouseProblem.invalid("Informe pelo menos um campo para atualizar.");
+        }
+        return merge(body, new HouseInput(current.name(), current.street(), current.number(), current.complement()));
+    }
+
+    private static HouseInput merge(JsonNode body, HouseInput current) {
         if (body == null || !body.isObject()
                 || body.properties().stream().anyMatch(field -> !FIELDS.contains(field.getKey()))) {
             throw HouseProblem.invalid("Envie somente os campos de cadastro da casa.");
         }
-        String name = field(body, "name");
+        String name = field(body, "name", current.name());
         if (name == null) {
             throw HouseProblem.invalid("Informe o nome da casa.");
         }
-        return new HouseInput(name, field(body, "street"), field(body, "number"), field(body, "complement"));
+        return new HouseInput(name, field(body, "street", current.street()), field(body, "number", current.number()),
+                field(body, "complement", current.complement()));
     }
 
-    private static String field(JsonNode body, String key) {
+    private static String field(JsonNode body, String key, String previous) {
         JsonNode value = body.path(key);
-        if (value.isMissingNode() || value.isNull()) {
+        if (value.isMissingNode()) return previous;
+        if (value.isNull()) {
             return null;
         }
         if (!value.isTextual() || value.asText().contains("\u0000")) {
