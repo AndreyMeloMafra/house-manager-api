@@ -23,4 +23,9 @@ final class FinanceProblem extends RuntimeException {
     static FinanceProblem forbidden() {
         return new FinanceProblem(HttpStatus.FORBIDDEN, "FINANCE_FORBIDDEN", "Seu papel não permite acessar o Financeiro desta casa.");
     }
+
+    static FinanceProblem paymentConflict() {
+        return new FinanceProblem(HttpStatus.CONFLICT, "PAYMENT_ALREADY_REGISTERED",
+                "A despesa já está paga. Desfaça a marcação para registrar outra data.");
+    }
 }

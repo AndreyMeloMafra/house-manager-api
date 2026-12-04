@@ -20,6 +20,7 @@ import static org.springframework.security.test.web.servlet.request.SecurityMock
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.oidcLogin
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch
 
@@ -846,6 +847,56 @@ class InvitationSpec extends Specification {
             valid + [shared:'true'], valid + [responsibleId:'invalid'], valid + [dueOn:'2027-02-31'],
             valid + [dueOn:null], valid + [paidOn:'2027-01-01']].every { expense(post(path, id), owner, it).status == 400 }
         expense(post(path, id), owner, valid).status == 201
+    }
+
+    def 'registra pagamento de outro morador e audita somente a reversão efetiva'() {
+        given:
+        def owner = account('criador')
+        def resident = account('morador')
+        def visitor = account('visitante')
+        def id = house(owner)
+        def other = house(owner)
+        def payer = join(owner, id, resident, 'RESIDENT')
+        join(owner, id, visitor, 'VISITOR')
+        def ownerId = body(request(get('/api/v1/session'), owner)).get('userId').asText()
+        def path = '/api/v1/houses/{id}/finance/expenses'
+        def created = expense(post(path, id), owner, [description: 'Energia', category: 'Moradia',
+            kind:'VARIABLE', amountMinor: 16820, shared: false, responsibleId: ownerId, dueOn: '2000-01-01'])
+        def expenseId = body(created).get('id').asText()
+        def payment = path + '/{expense}/payment'
+        def date = [paidOn: '2000-01-03']
+
+        when:
+        def paid = expense(put(payment, id, expenseId), resident, date)
+
+        then:
+        body(created).get('dueStatus').asText() == 'OVERDUE'
+        paid.status == 200
+        body(paid).get('dueStatus').asText() == 'PAID'
+        body(paid).get('paymentStatus').asText() == 'PAID'
+        body(paid).get('paidOn').asText() == '2000-01-03'
+        body(paid).get('responsibleId').asText() == ownerId
+        body(expense(put(payment, id, expenseId), resident, date)) == body(paid)
+        expense(put(payment, id, expenseId), resident, [paidOn: '2000-01-04']).status == 409
+        expense(put(payment, id, expenseId), resident, [:]).status == 400
+        expense(put(payment, id, expenseId), resident, [paidOn: '2000-02-31']).status == 400
+        expense(put(payment, id, expenseId), visitor, date).status == 403
+        expense(put(payment, other, expenseId), resident, date).status == 404
+        request(delete(payment, id, expenseId).with(csrf().asHeader()), visitor).status == 403
+        request(get(path, id), resident).getHeader('X-House-Time-Zone') == 'America/Fortaleza'
+
+        when:
+        def reverted = request(delete(payment, id, expenseId).with(csrf().asHeader()), resident)
+        def repeated = request(delete(payment, id, expenseId).with(csrf().asHeader()), owner)
+
+        then:
+        reverted.status == 200
+        body(reverted).get('paymentStatus').asText() == 'PENDING'
+        body(reverted).get('dueStatus').asText() == 'OVERDUE'
+        !body(reverted).has('paidOn')
+        body(repeated) == body(reverted)
+        jdbc.sql("SELECT actor_id FROM finance_expense_audit WHERE expense_id = :id AND action = 'PAYMENT_REVERSED'")
+            .param('id', UUID.fromString(expenseId)).query(UUID).list()*.toString() == [payer]
     }
 
     private def expense(builder, String actor, Map data) {

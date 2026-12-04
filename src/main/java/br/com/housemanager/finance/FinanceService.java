@@ -7,6 +7,7 @@ import java.time.YearMonth;
 import java.time.ZoneId;
 import java.time.format.DateTimeParseException;
 import java.util.List;
+import java.util.Objects;
 import java.util.UUID;
 
 import br.com.housemanager.session.UserIdentityRepository;
@@ -33,11 +34,12 @@ class FinanceService {
         this.events = events;
     }
 
-    List<Expense> list(OidcUser principal, UUID house, String month) {
+    ExpenseList list(OidcUser principal, UUID house, String month) {
         UUID actor = identities.resolve(principal);
-        LocalDate today = authorize(house, actor, false);
+        ZoneId zone = authorize(house, actor, false);
+        LocalDate today = LocalDate.now(zone);
         YearMonth period = parseMonth(month);
-        return jdbc.sql("SELECT " + COLUMNS + """
+        List<Expense> items = jdbc.sql("SELECT " + COLUMNS + """
                 FROM finance_expense e WHERE e.house_id = :house
                 AND (CAST(:start AS date) IS NULL OR (due_on >= :start AND due_on < :end))
                 AND EXISTS (SELECT 1 FROM house_membership m WHERE m.house_id = e.house_id AND m.user_id = :actor
@@ -47,12 +49,13 @@ class FinanceService {
                 .param("start", period == null ? null : period.atDay(1))
                 .param("end", period == null ? null : period.plusMonths(1).atDay(1))
                 .query((row, index) -> map(row, today)).list();
+        return new ExpenseList(zone.getId(), items);
     }
 
     @Transactional
     public Expense create(OidcUser principal, UUID house, JsonNode body) {
         UUID actor = identities.resolve(principal);
-        LocalDate today = authorize(house, actor, true);
+        LocalDate today = LocalDate.now(authorize(house, actor, true));
         ExpenseInput input = ExpenseInput.parse(body, null);
         checkResponsible(house, input.responsibleId());
         var query = jdbc.sql("""
@@ -69,10 +72,8 @@ class FinanceService {
     @Transactional
     public Expense update(OidcUser principal, UUID house, UUID id, JsonNode body) {
         UUID actor = identities.resolve(principal);
-        LocalDate today = authorize(house, actor, true);
-        Expense current = jdbc.sql("SELECT " + COLUMNS + "FROM finance_expense WHERE house_id = :house AND id = :id")
-                .param("house", house).param("id", id).query((row, index) -> map(row, today))
-                .optional().orElseThrow(FinanceProblem::unavailable);
+        LocalDate today = LocalDate.now(authorize(house, actor, true));
+        Expense current = find(house, id, today);
         ExpenseInput input = ExpenseInput.parse(body, current.input());
         if (body.has("responsibleId") && !input.responsibleId().equals(current.responsibleId())) {
             checkResponsible(house, input.responsibleId());
@@ -84,15 +85,56 @@ class FinanceService {
                 WHERE house_id = :house AND id = :id RETURNING
                 """ + COLUMNS);
         Expense result = fields(query, input, house, id).query((row, index) -> map(row, today)).single();
-        jdbc.sql("""
-                INSERT INTO finance_expense_audit (house_id, expense_id, actor_id, action)
-                VALUES (:house, :id, :actor, 'EXPENSE_EDITED')
-                """).param("house", house).param("id", id).param("actor", actor).update();
+        audit(house, id, actor, "EXPENSE_EDITED");
         events.publishEvent(new ExpenseChanged(house));
         return result;
     }
 
-    private LocalDate authorize(UUID house, UUID actor, boolean lock) {
+    @Transactional
+    public Expense recordPayment(OidcUser principal, UUID house, UUID id, JsonNode body) {
+        UUID actor = identities.resolve(principal);
+        LocalDate today = LocalDate.now(authorize(house, actor, true));
+        if (body == null || !body.isObject() || body.size() != 1 || !body.has("paidOn")) {
+            throw FinanceProblem.invalid("Informe somente a data do pagamento.");
+        }
+        LocalDate paidOn = ExpenseInput.date(body.path("paidOn"), "Informe uma data de pagamento válida.");
+        Expense current = find(house, id, today);
+        if (current.paidOn() != null && !current.paidOn().equals(paidOn)) throw FinanceProblem.paymentConflict();
+        return changePayment(house, actor, current, paidOn, today);
+    }
+
+    @Transactional
+    public Expense undoPayment(OidcUser principal, UUID house, UUID id) {
+        UUID actor = identities.resolve(principal);
+        LocalDate today = LocalDate.now(authorize(house, actor, true));
+        return changePayment(house, actor, find(house, id, today), null, today);
+    }
+
+    private Expense changePayment(UUID house, UUID actor, Expense current, LocalDate paidOn, LocalDate today) {
+        if (Objects.equals(current.paidOn(), paidOn)) return current;
+        Expense result = jdbc.sql("""
+                UPDATE finance_expense SET paid_on = :date WHERE house_id = :house AND id = :id RETURNING
+                """ + COLUMNS).param("date", paidOn).param("house", house).param("id", current.id())
+                .query((row, index) -> map(row, today)).single();
+        if (paidOn == null) audit(house, current.id(), actor, "PAYMENT_REVERSED");
+        events.publishEvent(new ExpenseChanged(house));
+        return result;
+    }
+
+    private Expense find(UUID house, UUID id, LocalDate today) {
+        return jdbc.sql("SELECT " + COLUMNS + "FROM finance_expense WHERE house_id = :house AND id = :id")
+                .param("house", house).param("id", id).query((row, index) -> map(row, today))
+                .optional().orElseThrow(FinanceProblem::unavailable);
+    }
+
+    private void audit(UUID house, UUID id, UUID actor, String action) {
+        jdbc.sql("""
+                INSERT INTO finance_expense_audit (house_id, expense_id, actor_id, action)
+                VALUES (:house, :id, :actor, :action)
+                """).param("house", house).param("id", id).param("actor", actor).param("action", action).update();
+    }
+
+    private ZoneId authorize(UUID house, UUID actor, boolean lock) {
         if (lock) {
             jdbc.sql("""
                     SELECT h.id FROM house h JOIN house_membership m ON m.house_id = h.id
@@ -108,7 +150,7 @@ class FinanceService {
         if (!member.role().equals("RESIDENT") && !member.role().equals("CREATOR_RESIDENT")) {
             throw FinanceProblem.forbidden();
         }
-        return LocalDate.now(ZoneId.of(member.timeZone()));
+        return ZoneId.of(member.timeZone());
     }
 
     private void checkResponsible(UUID house, UUID responsible) {
@@ -145,6 +187,8 @@ class FinanceService {
                 row.getString("category"), row.getObject("responsible_id", UUID.class), row.getBoolean("shared"),
                 row.getLong("amount_minor"), due, paid == null ? "PENDING" : "PAID", dueStatus, paid);
     }
+
+    record ExpenseList(String timeZone, List<Expense> items) {}
 
     record Membership(String role, String timeZone) {}
 

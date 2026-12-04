@@ -33,7 +33,7 @@ record ExpenseInput(String description, String kind, String category, UUID respo
         }
         JsonNode due = body.path("dueOn");
         LocalDate dueOn = due.isMissingNode() ? (current == null ? null : current.dueOn())
-                : due.isNull() && current != null ? null : date(due);
+                : due.isNull() && current != null ? null : date(due, "Informe uma data de vencimento válida.");
         return new ExpenseInput(description, kind, category, responsible,
                 shared.isMissingNode() ? current.shared() : shared.asBoolean(),
                 amount.isMissingNode() ? current.amountMinor() : amount.asLong(), dueOn);
@@ -61,7 +61,7 @@ record ExpenseInput(String description, String kind, String category, UUID respo
         throw FinanceProblem.invalid("Selecione um morador responsável pelo pagamento.");
     }
 
-    private static LocalDate date(JsonNode node) {
+    static LocalDate date(JsonNode node, String message) {
         if (node.isTextual()) {
             try {
                 LocalDate date = LocalDate.parse(node.asText());
@@ -70,6 +70,6 @@ record ExpenseInput(String description, String kind, String category, UUID respo
                 // Use a mensagem de domínio para qualquer data inválida.
             }
         }
-        throw FinanceProblem.invalid("Informe uma data de vencimento válida.");
+        throw FinanceProblem.invalid(message);
     }
 }
