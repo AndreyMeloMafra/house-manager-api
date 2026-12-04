@@ -1180,6 +1180,37 @@ class InvitationSpec extends Specification {
         !remaining.find { it.id.asText() == full.id.asText() }.has('responsibleId')
     }
 
+    def 'consulta estados de manutenção inclusive concluída para os quatro papéis vinculados'() {
+        given:
+        def owner = account('criador')
+        def resident = account('morador')
+        def child = account('crianca')
+        def guest = account('visitante')
+        def id = house(owner)
+        def other = house(owner)
+        join(owner, id, resident, 'RESIDENT')
+        join(owner, id, child, 'CHILD_RESIDENT')
+        join(owner, id, guest, 'VISITOR')
+        def path = '/api/v1/houses/{id}/maintenance-cases'
+        def closed = body(maintenance(owner, id, [title: 'Torneira', location: 'Cozinha']))
+        def underway = body(maintenance(owner, id, [title: 'Lâmpada']))
+        jdbc.sql("UPDATE maintenance_case SET status = 'COMPLETED' WHERE id = :id")
+                .param('id', UUID.fromString(closed.id.asText())).update()
+        jdbc.sql("UPDATE maintenance_case SET status = 'IN_PROGRESS' WHERE id = :id")
+                .param('id', UUID.fromString(underway.id.asText())).update()
+
+        expect:
+        [owner, resident, child, guest].every { actor ->
+            def response = request(get(path, id), actor)
+            def items = body(response)
+            response.status == 200 && items.size() == 2 &&
+                    items.any { it.id == closed.id && it.status.asText() == 'COMPLETED' && it.location.asText() == 'Cozinha' } &&
+                    items.any { it.id == underway.id && it.status.asText() == 'IN_PROGRESS' }
+        }
+        body(request(get(path, other), owner)).size() == 0
+        request(get(path, other), guest).status == 404
+    }
+
     private def maintenance(String actor, String houseId, Map data) {
         request(post('/api/v1/houses/{id}/maintenance-cases', houseId).with(csrf().asHeader())
                 .contentType('application/json').content(JSON.writeValueAsString(data)), actor)
