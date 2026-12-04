@@ -4,6 +4,7 @@ import java.math.BigDecimal;
 import java.util.Set;
 
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.JsonNodeFactory;
 
 record ShoppingInput(String name, BigDecimal quantity, String unit, String category, String priority,
         boolean recurring, Integer replenishmentDays, Long estimatedAmountMinor, String notes) {
@@ -38,6 +39,36 @@ record ShoppingInput(String name, BigDecimal quantity, String unit, String categ
         return new ShoppingInput(name, quantity, text(body, "unit"), text(body, "category"), priority,
                 recurring, days == null ? null : days.intValue(), amount, text(body, "notes"));
     }
+
+    static Patch patch(JsonNode body, ShoppingService.Item item) {
+        if (body == null || !body.isObject() || body.isEmpty()) {
+            throw ShoppingProblem.invalid("Informe ao menos um campo para alterar.");
+        }
+        String status = body.has("status") ? text(body, "status") : item.status();
+        if (!Set.of("TO_BUY", "PURCHASED").contains(status)) {
+            throw ShoppingProblem.invalid("Informe um status válido.");
+        }
+        var merged = JsonNodeFactory.instance.objectNode();
+        merged.put("name", item.name());
+        merged.put("quantity", item.quantity());
+        merged.put("unit", item.unit());
+        merged.put("category", item.category());
+        merged.put("priority", item.priority());
+        merged.put("recurring", item.recurring());
+        merged.put("replenishmentDays", item.replenishmentDays());
+        merged.put("estimatedAmountMinor", item.estimatedAmountMinor());
+        merged.put("notes", item.notes());
+        merged.properties().removeIf(property -> property.getValue().isNull());
+        if (body.path("recurring").isBoolean() && !body.path("recurring").asBoolean()) {
+            merged.remove("replenishmentDays");
+        }
+        body.properties().forEach(property -> {
+            if (!property.getKey().equals("status")) merged.set(property.getKey(), property.getValue());
+        });
+        return new Patch(parse(merged), status);
+    }
+
+    record Patch(ShoppingInput input, String status) {}
 
     private static String text(JsonNode body, String key) {
         JsonNode value = body.path(key);

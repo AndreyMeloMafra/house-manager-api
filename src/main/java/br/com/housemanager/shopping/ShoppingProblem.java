@@ -22,6 +22,20 @@ final class ShoppingProblem extends RuntimeException {
 
     static ShoppingProblem forbidden() {
         return new ShoppingProblem(HttpStatus.FORBIDDEN, "SHOPPING_WRITE_FORBIDDEN",
-                "Seu papel não permite adicionar itens nesta casa.");
+                "Seu papel não permite alterar itens nesta casa.");
+    }
+
+    static ShoppingProblem missingItem() {
+        return new ShoppingProblem(HttpStatus.NOT_FOUND, "SHOPPING_ITEM_UNAVAILABLE", "O item está indisponível.");
+    }
+
+    static ShoppingProblem versionRequired() {
+        return new ShoppingProblem(HttpStatus.PRECONDITION_REQUIRED, "SHOPPING_VERSION_REQUIRED",
+                "Informe a versão do item.");
+    }
+
+    static ShoppingProblem versionMismatch() {
+        return new ShoppingProblem(HttpStatus.PRECONDITION_FAILED, "SHOPPING_VERSION_MISMATCH",
+                "O item mudou desde a última leitura. Consulte a versão atual.");
     }
 }

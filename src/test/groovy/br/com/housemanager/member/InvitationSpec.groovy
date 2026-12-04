@@ -431,6 +431,92 @@ class InvitationSpec extends Specification {
             .param('id', UUID.fromString(due)).query(Long).single() == 1
     }
 
+    def 'edita compras com ETag e mantém um único prazo por ciclo'() {
+        given:
+        def owner = account('criador')
+        def visitor = account('visitante')
+        def id = house(owner)
+        join(owner, id, visitor, 'VISITOR')
+        def item = body(shopping(owner, id, '{"name":"Tomate","quantity":1.5,"recurring":true,"replenishmentDays":7}')).get('id').asText()
+        def path = '/api/v1/houses/{id}/shopping-items/{item}'
+
+        when:
+        def initial = request(get(path, id, item), visitor)
+        def bought = editShopping(owner, id, item, '"1"', '{"status":"PURCHASED"}')
+        def repeated = editShopping(owner, id, item, '"2"', '{"status":"PURCHASED"}')
+
+        then:
+        initial.status == 200
+        initial.getHeader('ETag') == '"1"'
+        bought.status == 200
+        bought.getHeader('ETag') == '"2"'
+        repeated.status == 200
+        repeated.getHeader('ETag') == '"2"'
+        body(repeated) == body(bought)
+        java.time.Duration.between(
+            java.time.OffsetDateTime.parse(body(bought).get('lastPurchasedAt').asText()),
+            java.time.OffsetDateTime.parse(body(bought).get('replenishesAt').asText())
+        ).toHours() == 168
+
+        when:
+        def edited = editShopping(owner, id, item, '"2"', '{"name":"Tomate maduro","replenishmentDays":3}')
+        def sporadic = editShopping(owner, id, item, '"3"', '{"recurring":false}')
+        def returned = editShopping(owner, id, item, '"4"', '{"status":"TO_BUY"}')
+        def repurchased = editShopping(owner, id, item, '"5"', '{"recurring":true,"replenishmentDays":2,"status":"PURCHASED"}')
+
+        then:
+        edited.status == 200
+        body(edited).get('lastPurchasedAt') == body(bought).get('lastPurchasedAt')
+        body(edited).get('quantity').decimalValue() == 1.5
+        body(edited).get('replenishmentDays').asInt() == 3
+        sporadic.status == 200
+        !body(sporadic).has('replenishesAt')
+        !body(sporadic).has('replenishmentDays')
+        body(returned).get('status').asText() == 'TO_BUY'
+        repurchased.status == 200
+        body(repurchased).get('lastPurchasedAt') != body(bought).get('lastPurchasedAt')
+        body(repurchased).has('replenishesAt')
+
+        and:
+        editShopping(owner, id, item, null, '{"name":"Novo"}').status == 428
+        editShopping(owner, id, item, '"1"', '{"name":"Novo"}').status == 412
+        editShopping(owner, id, item, '"6"', '{}').status == 400
+        editShopping(owner, id, item, '"6"', '{"status":"INVALID"}').status == 400
+        editShopping(owner, id, item, '"6"', '{"recurring":false,"replenishmentDays":7}').status == 400
+        editShopping(visitor, id, item, '"6"', '{"status":"TO_BUY"}').status == 403
+        request(get(path, house(owner), item), owner).status == 404
+        body(request(get(path, id, item), owner)).get('name').asText() == 'Tomate maduro'
+    }
+
+    def 'recalcula o prazo da compra confirmada e devolve o item quando o novo prazo já venceu'() {
+        given:
+        def owner = account('criador')
+        def id = house(owner)
+        def item = body(shopping(owner, id, '{"name":"Leite"}')).get('id').asText()
+        jdbc.sql("""
+            UPDATE shopping_item SET status = 'PURCHASED', last_purchased_at = now() - interval '3 days'
+            WHERE id = :id
+            """).param('id', UUID.fromString(item)).update()
+
+        when:
+        def edited = editShopping(owner, id, item, '"1"', '{"recurring":true,"replenishmentDays":2}')
+
+        then:
+        edited.status == 200
+        body(edited).get('status').asText() == 'TO_BUY'
+        body(edited).get('id').asText() == item
+        body(edited).get('replenishmentDays').asInt() == 2
+        body(edited).has('lastPurchasedAt')
+        !body(edited).has('replenishesAt')
+    }
+
+    private def editShopping(String user, String id, String item, String etag, String payload) {
+        def builder = patch('/api/v1/houses/{id}/shopping-items/{item}', id, item).with(csrf().asHeader())
+            .contentType('application/json').content(payload)
+        if (etag != null) builder.header('If-Match', etag)
+        request(builder, user)
+    }
+
     private def shopping(String user, String id, String payload) {
         request(post('/api/v1/houses/{id}/shopping-items', id).with(csrf().asHeader())
             .contentType('application/json').content(payload), user)
