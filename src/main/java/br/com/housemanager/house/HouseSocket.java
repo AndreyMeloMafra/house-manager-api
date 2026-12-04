@@ -11,6 +11,7 @@ import br.com.housemanager.member.MemberRoleChanged;
 import br.com.housemanager.shopping.ShoppingItemCreated;
 import br.com.housemanager.shopping.ShoppingItemInvalidated;
 import br.com.housemanager.shopping.ShoppingItemUpdated;
+import br.com.housemanager.task.TaskChanged;
 import br.com.housemanager.task.TaskCreated;
 import org.springframework.context.event.EventListener;
 import jakarta.servlet.http.HttpSession;
@@ -133,6 +134,13 @@ class HouseSocket extends TextWebSocketHandler implements HandshakeInterceptor {
     public void taskCreated(TaskCreated event) {
         sendToSubscribers(event.houseId(), Map.of("type", "invalidate", "eventId", UUID.randomUUID(),
                 "houseId", event.houseId(), "eventType", "task.created",
+                "resourceId", event.taskId(), "version", event.version()));
+    }
+
+    @TransactionalEventListener
+    public void taskChanged(TaskChanged event) {
+        sendToSubscribers(event.houseId(), Map.of("type", "invalidate", "eventId", UUID.randomUUID(),
+                "houseId", event.houseId(), "eventType", "task.updated",
                 "resourceId", event.taskId(), "version", event.version()));
     }
 

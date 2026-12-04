@@ -21,6 +21,14 @@ final class TaskProblem extends RuntimeException {
     }
 
     static TaskProblem forbidden() {
-        return new TaskProblem(HttpStatus.FORBIDDEN, "TASK_WRITE_FORBIDDEN", "Seu papel não permite criar tarefas nesta casa.");
+        return new TaskProblem(HttpStatus.FORBIDDEN, "TASK_WRITE_FORBIDDEN", "Seu papel não permite alterar tarefas nesta casa.");
+    }
+
+    static TaskProblem missingTask() {
+        return new TaskProblem(HttpStatus.NOT_FOUND, "TASK_UNAVAILABLE", "A tarefa está indisponível.");
+    }
+
+    static TaskProblem conflict(String detail) {
+        return new TaskProblem(HttpStatus.CONFLICT, "TASK_COMPLETION_CONFLICT", detail);
     }
 }

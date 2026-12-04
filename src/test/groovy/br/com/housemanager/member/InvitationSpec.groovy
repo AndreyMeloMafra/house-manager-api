@@ -661,6 +661,122 @@ class InvitationSpec extends Specification {
         body(request(get(path, id).param('scope', 'UNASSIGNED'), resident)).get(0).get('title').asText() == 'Sem responsável'
     }
 
+    def 'conclui tarefa de outro morador, repete confirmação sem duplicar e restaura a ocorrência anterior'() {
+        given:
+        def owner = account('criador')
+        def resident = account('morador')
+        def visitor = account('visitante')
+        def id = house(owner)
+        def residentId = join(owner, id, resident, 'RESIDENT')
+        def ownerId = body(request(get('/api/v1/session'), owner)).get('userId').asText()
+        join(owner, id, visitor, 'VISITOR')
+        def recurring = body(task(owner, id, [title: 'Fogão', repeatEveryDays: 7, dueOn: '2027-01-05', assigneeIds: [residentId]]))
+        def taskId = recurring.get('id').asText()
+
+        when:
+        def first = completeTask(owner, id, taskId, 'first', '2027-01-05', '"1"')
+        def firstId = body(first).get('id').asText()
+        def next = completeTask(resident, id, taskId, 'second', '2027-01-12', '"2"')
+        def secondId = body(next).get('id').asText()
+
+        then:
+        first.status == 201
+        body(first).get('completedBy').asText() == ownerId
+        body(first).get('nextDueOn').asText() == '2027-01-12'
+        next.status == 201
+        body(next).get('nextDueOn').asText() == '2027-01-19'
+        body(completeTask(owner, id, taskId, 'first', '2027-01-05', '"1"')) == body(first)
+        completeTask(owner, id, taskId, 'first', '2027-01-06').status == 409
+        completeTask(owner, id, taskId, 'stale', '2027-01-19', '"2"').status == 409
+        completeTask(owner, id, taskId, 'duplicate', '2027-01-12').status == 409
+        completeTask(owner, id, taskId, null, '2027-01-20').status == 400
+        completeTask(owner, id, taskId, 'malformed', 'invalid').status == 400
+        completeTask(visitor, id, taskId, 'visitor', '2027-01-19').status == 403
+        completeTask(owner, house(owner), taskId, 'foreign', '2027-01-19').status == 404
+        reopenTask(owner, id, taskId, firstId).status == 409
+
+        when:
+        def reopened = reopenTask(owner, id, taskId, secondId)
+
+        then:
+        reopened.status == 200
+        body(reopened).get('nextDueOn').asText() == '2027-01-12'
+        body(reopened).get('lastCompletedOn').asText() == '2027-01-05'
+        body(reopened).get('lastCompletionId').asText() == firstId
+        reopenTask(owner, id, taskId, secondId).status == 409
+        jdbc.sql("SELECT count(*) FROM house_task_completion WHERE id = :id AND reopened_at IS NOT NULL")
+            .param('id', UUID.fromString(secondId)).query(Long).single() == 1
+        request(delete('/api/v1/houses/{id}', id).with(csrf().asHeader()), owner).status == 204
+    }
+
+    def 'reabre tarefa eventual e devolve a atividade à lista de pendências'() {
+        given:
+        def owner = account('criador')
+        def id = house(owner)
+        def path = '/api/v1/houses/{id}/tasks'
+        def taskId = body(task(owner, id, [title: 'Despensa', dueOn: '2027-01-08'])).get('id').asText()
+
+        when:
+        def completed = completeTask(owner, id, taskId, 'first', '2027-01-08')
+
+        then:
+        completed.status == 201
+        !body(completed).has('nextDueOn')
+        body(request(get(path, id), owner)).isEmpty()
+        completeTask(owner, id, taskId, 'second', '2027-01-09').status == 409
+
+        when:
+        def reopened = reopenTask(owner, id, taskId, body(completed).get('id').asText())
+
+        then:
+        reopened.status == 200
+        body(reopened).get('status').asText() == 'OPEN'
+        body(reopened).get('nextDueOn').asText() == '2027-01-08'
+        !body(reopened).has('lastCompletionId')
+        body(request(get(path, id), owner)).size() == 1
+        completeTask(owner, id, taskId, 'new-cycle', '2027-01-08').status == 201
+    }
+
+    def 'aceita somente uma confirmação simultânea da mesma ocorrência'() {
+        given:
+        def owner = account('criador')
+        def resident = account('morador')
+        def id = house(owner)
+        join(owner, id, resident, 'RESIDENT')
+        def taskId = body(task(owner, id, [title: 'Limpar armário', repeatEveryDays: 7])).get('id').asText()
+        def pool = java.util.concurrent.Executors.newFixedThreadPool(2)
+        def ready = new java.util.concurrent.CyclicBarrier(2)
+
+        when:
+        def results = [owner, resident].collect { actor ->
+            pool.submit({
+                ready.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                completeTask(actor, id, taskId, 'concorrente', '2027-01-05', '"1"').status
+            } as java.util.concurrent.Callable<Integer>)
+        }.collect { it.get(10, java.util.concurrent.TimeUnit.SECONDS) }.sort()
+
+        then:
+        results == [201, 409]
+        jdbc.sql("SELECT count(*) FROM house_task_completion WHERE task_id = :id")
+            .param('id', UUID.fromString(taskId)).query(Long).single() == 1
+
+        cleanup:
+        pool?.shutdownNow()
+    }
+
+    private def completeTask(String actor, String id, String taskId, String key, String day, String etag = null) {
+        def builder = post('/api/v1/houses/{id}/tasks/{task}/completions', id, taskId).with(csrf().asHeader())
+            .contentType('application/json').content(JSON.writeValueAsString([completedOn: day]))
+        if (key != null) builder.header('Idempotency-Key', key)
+        if (etag != null) builder.header('If-Match', etag)
+        request(builder, actor)
+    }
+
+    private def reopenTask(String actor, String id, String taskId, String completionId) {
+        request(post('/api/v1/houses/{id}/tasks/{task}/completions/{completion}/reopen', id, taskId, completionId)
+            .with(csrf().asHeader()), actor)
+    }
+
     private def task(String actor, String id, Map payload) {
         request(post('/api/v1/houses/{id}/tasks', id).with(csrf().asHeader())
             .contentType('application/json').content(JSON.writeValueAsString(payload)), actor)

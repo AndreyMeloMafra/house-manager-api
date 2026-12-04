@@ -45,14 +45,17 @@ record TaskInput(String title, String room, String description, Integer repeatEv
     }
 
     private static LocalDate dueDate(String value) {
-        if (value == null) return null;
+        return value == null ? null : parseDate(value, "Informe um prazo válido.");
+    }
+
+    static LocalDate parseDate(String value, String error) {
         try {
             LocalDate date = LocalDate.parse(value);
             if (date.getYear() >= 1 && date.getYear() <= 9999) return date;
         } catch (DateTimeParseException ignored) {
             // A mensagem abaixo cobre qualquer data inválida.
         }
-        throw TaskProblem.invalid("Informe um prazo válido.");
+        throw TaskProblem.invalid(error);
     }
 
     private static List<UUID> assignees(JsonNode field) {

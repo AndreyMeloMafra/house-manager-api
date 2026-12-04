@@ -16,6 +16,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
@@ -26,8 +27,11 @@ import tools.jackson.databind.JsonNode;
 class TaskController {
     private final TaskService tasks;
 
-    TaskController(TaskService tasks) {
+    private final TaskCompletionService completions;
+
+    TaskController(TaskService tasks, TaskCompletionService completions) {
         this.tasks = tasks;
+        this.completions = completions;
     }
 
     @GetMapping
@@ -42,6 +46,21 @@ class TaskController {
             @RequestBody JsonNode body) {
         var task = tasks.create(user, houseId, TaskInput.parse(body));
         return ResponseEntity.status(HttpStatus.CREATED).eTag(Long.toString(task.version())).body(task);
+    }
+
+    @PostMapping("/{taskId}/completions")
+    ResponseEntity<TaskCompletionService.Completion> complete(@AuthenticationPrincipal OidcUser user,
+            @PathVariable UUID houseId, @PathVariable UUID taskId,
+            @RequestHeader(value = "Idempotency-Key", required = false) String key,
+            @RequestHeader(value = "If-Match", required = false) String ifMatch, @RequestBody JsonNode body) {
+        return ResponseEntity.status(HttpStatus.CREATED).body(completions.complete(user, houseId, taskId, key, ifMatch, body));
+    }
+
+    @PostMapping("/{taskId}/completions/{completionId}/reopen")
+    ResponseEntity<TaskService.Task> reopen(@AuthenticationPrincipal OidcUser user,
+            @PathVariable UUID houseId, @PathVariable UUID taskId, @PathVariable UUID completionId) {
+        var task = completions.reopen(user, houseId, taskId, completionId);
+        return ResponseEntity.ok().eTag(Long.toString(task.version())).body(task);
     }
 
     @ExceptionHandler(TaskProblem.class)
