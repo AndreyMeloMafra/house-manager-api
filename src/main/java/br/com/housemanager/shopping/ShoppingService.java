@@ -92,8 +92,7 @@ class ShoppingService {
         lockForWrite(houseId, user);
         replenishment.returnDueItems(houseId);
         Item current = findItem(houseId, itemId, user, true);
-        if (ifMatch == null || ifMatch.isBlank()) throw ShoppingProblem.versionRequired();
-        if (!etag(current).equals(ifMatch.trim())) throw ShoppingProblem.versionMismatch();
+        requireVersion(current, ifMatch);
 
         ShoppingInput.Patch patch = ShoppingInput.patch(body, current);
         ShoppingInput input = patch.input();
@@ -131,6 +130,28 @@ class ShoppingService {
                 .param("purchased", next.lastPurchasedAt()).query(Item.class).single();
         events.publishEvent(new ShoppingItemUpdated(houseId, itemId, changed.version()));
         return changed;
+    }
+
+    @Transactional(noRollbackFor = ShoppingProblem.class)
+    public void delete(OidcUser principal, UUID houseId, UUID itemId, String ifMatch) {
+        UUID user = identities.resolve(principal);
+        lockForWrite(houseId, user);
+        replenishment.returnDueItems(houseId);
+        Item current = findItem(houseId, itemId, user, true);
+        requireVersion(current, ifMatch);
+        jdbc.sql("""
+                WITH removed AS (
+                    DELETE FROM shopping_item WHERE house_id = :house AND id = :item
+                    RETURNING house_id, id, version
+                )
+                INSERT INTO shopping_item_outbox (house_id, item_id, version, event_type)
+                SELECT house_id, id, version + 1, 'shopping.item.deleted' FROM removed
+                """).param("house", houseId).param("item", itemId).update();
+    }
+
+    private static void requireVersion(Item current, String ifMatch) {
+        if (ifMatch == null || ifMatch.isBlank()) throw ShoppingProblem.versionRequired();
+        if (!etag(current).equals(ifMatch.trim())) throw ShoppingProblem.versionMismatch();
     }
 
     static String etag(Item item) {

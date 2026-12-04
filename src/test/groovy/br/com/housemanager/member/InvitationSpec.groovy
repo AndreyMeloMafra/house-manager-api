@@ -427,7 +427,7 @@ class InvitationSpec extends Specification {
         pending[0].has('lastPurchasedAt')
         !pending[0].has('replenishesAt')
         body(request(get(path, id), owner)).size() == 3
-        jdbc.sql("SELECT count(*) FROM shopping_replenishment_outbox WHERE item_id = :id")
+        jdbc.sql("SELECT count(*) FROM shopping_item_outbox WHERE item_id = :id")
             .param('id', UUID.fromString(due)).query(Long).single() == 1
     }
 
@@ -513,6 +513,43 @@ class InvitationSpec extends Specification {
     private def editShopping(String user, String id, String item, String etag, String payload) {
         def builder = patch('/api/v1/houses/{id}/shopping-items/{item}', id, item).with(csrf().asHeader())
             .contentType('application/json').content(payload)
+        if (etag != null) builder.header('If-Match', etag)
+        request(builder, user)
+    }
+
+    def 'remove a compra recorrente da casa e cancela a reposição com uma única invalidação'() {
+        given:
+        def owner = account('criador')
+        def resident = account('morador')
+        def visitor = account('visitante')
+        def id = house(owner)
+        def other = house(owner)
+        join(owner, id, resident, 'RESIDENT')
+        join(owner, id, visitor, 'VISITOR')
+        def created = shopping(owner, id, '{"name":"Tomate","recurring":true,"replenishmentDays":7}')
+        def item = body(created).get('id').asText()
+        def path = '/api/v1/houses/{id}/shopping-items/{item}'
+        assert editShopping(resident, id, item, '"1"', '{"status":"PURCHASED"}').status == 200
+
+        expect:
+        request(delete(path, id, item).header('If-Match', '"2"'), resident).status == 403
+        removeShopping(visitor, id, item, '"2"').status == 403
+        removeShopping(owner, other, item, '"2"').status == 404
+        removeShopping(resident, id, item, null).status == 428
+        removeShopping(resident, id, item, '"1"').status == 412
+        body(request(get(path, id, item), owner)).has('replenishesAt')
+        removeShopping(resident, id, item, '"2"').status == 204
+        request(get(path, id, item), owner).status == 404
+        removeShopping(resident, id, item, '"2"').status == 404
+        body(request(get('/api/v1/houses/{id}/shopping-items', id), visitor)).isEmpty()
+        jdbc.sql("SELECT count(*) FROM shopping_item WHERE id = :id")
+            .param('id', UUID.fromString(item)).query(Long).single() == 0
+        jdbc.sql("SELECT version FROM shopping_item_outbox WHERE item_id = :id AND event_type = 'shopping.item.deleted'")
+            .param('id', UUID.fromString(item)).query(Long).list() == [3L]
+    }
+
+    private def removeShopping(String user, String id, String item, String etag) {
+        def builder = delete('/api/v1/houses/{id}/shopping-items/{item}', id, item).with(csrf().asHeader())
         if (etag != null) builder.header('If-Match', etag)
         request(builder, user)
     }

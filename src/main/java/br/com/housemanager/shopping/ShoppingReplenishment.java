@@ -22,7 +22,7 @@ class ShoppingReplenishment {
                     AND (CAST(:house AS uuid) IS NULL OR house_id = :house)
                     RETURNING house_id, id, version
                 )
-                INSERT INTO shopping_replenishment_outbox (house_id, item_id, version)
+                INSERT INTO shopping_item_outbox (house_id, item_id, version)
                 SELECT house_id, id, version FROM returned
                 """).param("house", houseId).update();
     }

@@ -30,12 +30,12 @@ class ShoppingReplenishmentDispatcher {
     @Scheduled(fixedDelayString = "${app.shopping.outbox-delay:750ms}")
     public void dispatch() {
         var events = jdbc.sql("""
-                SELECT id, house_id, item_id, version FROM shopping_replenishment_outbox
+                SELECT id, house_id, item_id, version, event_type FROM shopping_item_outbox
                 WHERE published_at IS NULL ORDER BY id LIMIT 20 FOR UPDATE SKIP LOCKED
-                """).query(ShoppingItemReplenished.class).list();
-        for (ShoppingItemReplenished event : events) {
+                """).query(ShoppingItemInvalidated.class).list();
+        for (ShoppingItemInvalidated event : events) {
             publisher.publishEvent(event);
-            jdbc.sql("UPDATE shopping_replenishment_outbox SET published_at = now() WHERE id = :id")
+            jdbc.sql("UPDATE shopping_item_outbox SET published_at = now() WHERE id = :id")
                     .param("id", event.id()).update();
         }
     }

@@ -10,6 +10,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.core.oidc.user.OidcUser;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -59,6 +60,14 @@ class ShoppingController {
             @RequestHeader(value = "If-Match", required = false) String ifMatch, @RequestBody JsonNode body) {
         var item = shopping.update(user, houseId, itemId, ifMatch, body);
         return ResponseEntity.ok().eTag(ShoppingService.etag(item)).body(item);
+    }
+
+    @DeleteMapping("/{itemId}")
+    ResponseEntity<Void> delete(@AuthenticationPrincipal OidcUser user,
+            @PathVariable UUID houseId, @PathVariable UUID itemId,
+            @RequestHeader(value = "If-Match", required = false) String ifMatch) {
+        shopping.delete(user, houseId, itemId, ifMatch);
+        return ResponseEntity.noContent().build();
     }
 
     @ExceptionHandler(ShoppingProblem.class)
