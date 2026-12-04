@@ -904,6 +904,41 @@ class InvitationSpec extends Specification {
         request(builder, actor)
     }
 
+    def 'exclui tarefas abertas e concluídas apenas na casa correta e com versão vigente'() {
+        given:
+        def owner = account('criador')
+        def guest = account('visitante')
+        def id = house(owner)
+        def other = house(owner)
+        join(owner, id, guest, 'VISITOR')
+        def path = '/api/v1/houses/{id}/tasks'
+        def open = body(task(owner, id, [title: 'Pendência'])).get('id').asText()
+        def done = body(task(owner, id, [title: 'Realizada'])).get('id').asText()
+        assert task(owner, other, [title: 'Outra casa']).status == 201
+        assert completeTask(owner, id, done, 'done', '2027-01-05').status == 201
+
+        expect:
+        body(request(get(path, id).param('status', 'COMPLETED'), owner)).get(0).get('id').asText() == done
+        body(request(get(path, id).param('status', 'ALL'), owner)).size() == 2
+        removeTask(guest, id, open, '"1"').status == 403
+        removeTask(owner, other, open, '"1"').status == 404
+        removeTask(owner, id, done, '"1"').status == 412
+        removeTask(owner, id, done, null).status == 428
+        removeTask(owner, id, done, '"2"').status == 204
+        removeTask(owner, id, done, '"2"').status == 404
+        body(request(get(path, id).param('status', 'COMPLETED'), owner)).isEmpty()
+        body(request(get(path, id).param('status', 'ALL'), owner)).size() == 1
+        removeTask(owner, id, open, '"1"').status == 204
+        body(request(get(path, id).param('status', 'ALL'), owner)).isEmpty()
+        body(request(get(path, other), owner)).size() == 1
+    }
+
+    private def removeTask(String actor, String houseId, String taskId, String etag) {
+        def builder = delete('/api/v1/houses/{id}/tasks/{task}', houseId, taskId).with(csrf().asHeader())
+        if (etag != null) builder.header('If-Match', etag)
+        request(builder, actor)
+    }
+
     private String house(String owner) {
         def response = request(post('/api/v1/houses').with(csrf().asHeader()).contentType('application/json')
             .content('{"name":"Casa teste"}'), owner)

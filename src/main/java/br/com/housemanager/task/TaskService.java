@@ -39,7 +39,7 @@ class TaskService {
         this.events = events;
     }
 
-    TaskList list(OidcUser principal, UUID house, Scope scope) {
+    TaskList list(OidcUser principal, UUID house, Scope scope, Status status) {
         UUID user = identities.resolve(principal);
         String timeZone = jdbc.sql("""
                 SELECT h.time_zone FROM house h JOIN house_membership m ON m.house_id = h.id
@@ -47,12 +47,12 @@ class TaskService {
                 """).param("house", house).param("user", user).query(String.class).optional()
                 .orElseThrow(TaskProblem::unavailable);
         List<Task> items = jdbc.sql(SELECT_TASK + """
-                WHERE t.house_id = :house AND t.status = 'OPEN'
+                WHERE t.house_id = :house AND (:status = 'ALL' OR t.status = :status)
                 AND EXISTS (SELECT 1 FROM house_membership m WHERE m.house_id = t.house_id AND m.user_id = :user)
                 AND (:scope = 'HOUSE_PENDING' OR (:scope = 'MINE' AND :user = ANY(a.ids))
                     OR (:scope = 'UNASSIGNED' AND cardinality(a.ids) = 0))
                 ORDER BY t.next_due_on NULLS LAST, t.created_at DESC, t.id
-                """).param("house", house).param("user", user).param("scope", scope.name())
+                """).param("house", house).param("user", user).param("scope", scope.name()).param("status", status.name())
                 .query(TaskService::mapTask)
                 .list();
         return new TaskList(timeZone, items);
@@ -80,8 +80,7 @@ class TaskService {
     public Task update(OidcUser principal, UUID house, UUID taskId, String version, JsonNode body) {
         authorizeWrite(principal, house);
         Task current = find(house, taskId);
-        if (version == null || version.isBlank()) throw TaskProblem.versionRequired();
-        if (!etag(current).equals(version.trim())) throw TaskProblem.versionMismatch();
+        requireVersion(current, version);
         TaskInput input = TaskInput.patch(body, current);
         validateAssignees(house, input.assigneeIds());
         boolean changedAssignees = !Set.copyOf(current.assigneeIds()).equals(Set.copyOf(input.assigneeIds()));
@@ -100,6 +99,21 @@ class TaskService {
         Task updated = find(house, taskId);
         events.publishEvent(new TaskChanged(house, taskId, updated.version()));
         return updated;
+    }
+
+    @Transactional
+    public void delete(OidcUser principal, UUID house, UUID taskId, String version) {
+        authorizeWrite(principal, house);
+        Task current = find(house, taskId);
+        requireVersion(current, version);
+        jdbc.sql("DELETE FROM house_task WHERE house_id = :house AND id = :task")
+                .param("house", house).param("task", taskId).update();
+        events.publishEvent(new TaskChanged(house, taskId, current.version() + 1));
+    }
+
+    private static void requireVersion(Task current, String version) {
+        if (version == null || version.isBlank()) throw TaskProblem.versionRequired();
+        if (!etag(current).equals(version.trim())) throw TaskProblem.versionMismatch();
     }
 
     static String etag(Task task) {
@@ -157,6 +171,7 @@ class TaskService {
     }
 
     enum Scope { MINE, UNASSIGNED, HOUSE_PENDING }
+    enum Status { OPEN, COMPLETED, ALL }
 
     record TaskList(String timeZone, List<Task> items) {}
 

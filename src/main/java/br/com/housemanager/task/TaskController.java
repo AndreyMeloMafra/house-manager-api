@@ -10,6 +10,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.core.oidc.user.OidcUser;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -37,8 +38,9 @@ class TaskController {
 
     @GetMapping
     ResponseEntity<List<TaskService.Task>> list(@AuthenticationPrincipal OidcUser user, @PathVariable UUID houseId,
-            @RequestParam(defaultValue = "HOUSE_PENDING") TaskService.Scope scope) {
-        var result = tasks.list(user, houseId, scope);
+            @RequestParam(defaultValue = "HOUSE_PENDING") TaskService.Scope scope,
+            @RequestParam(defaultValue = "OPEN") TaskService.Status status) {
+        var result = tasks.list(user, houseId, scope, status);
         return ResponseEntity.ok().header("X-House-Time-Zone", result.timeZone()).body(result.items());
     }
 
@@ -55,6 +57,13 @@ class TaskController {
             @RequestBody JsonNode body) {
         var task = tasks.update(user, houseId, taskId, version, body);
         return ResponseEntity.ok().eTag(TaskService.etag(task)).body(task);
+    }
+
+    @DeleteMapping("/{taskId}")
+    ResponseEntity<Void> delete(@AuthenticationPrincipal OidcUser user, @PathVariable UUID houseId,
+            @PathVariable UUID taskId, @RequestHeader(value = "If-Match", required = false) String version) {
+        tasks.delete(user, houseId, taskId, version);
+        return ResponseEntity.noContent().build();
     }
 
     @PostMapping("/{taskId}/completions")
