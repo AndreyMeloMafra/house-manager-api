@@ -105,17 +105,26 @@ class CalendarService {
         changed(house, actor, current.visibility(), current.visibility());
     }
 
-    private UUID authorizeWrite(OidcUser principal, UUID house) {
+    UUID authorizeAdult(OidcUser principal, UUID house) {
+        UUID actor = identities.resolve(principal);
+        requireAdult(membership(house, actor).role());
+        return actor;
+    }
+
+    UUID authorizeWrite(OidcUser principal, UUID house) {
         UUID actor = identities.resolve(principal);
         membership(house, actor);
         jdbc.sql("SELECT id FROM house WHERE id = :house FOR UPDATE").param("house", house).query(UUID.class)
                 .optional().orElseThrow(CalendarProblem::unavailable);
-        String role = membership(house, actor).role();
-        if (!role.equals("RESIDENT") && !role.equals("CREATOR_RESIDENT")) throw CalendarProblem.forbidden();
+        requireAdult(membership(house, actor).role());
         return actor;
     }
 
-    private Membership membership(UUID house, UUID actor) {
+    private static void requireAdult(String role) {
+        if (!role.equals("RESIDENT") && !role.equals("CREATOR_RESIDENT")) throw CalendarProblem.forbidden();
+    }
+
+    Membership membership(UUID house, UUID actor) {
         return jdbc.sql("""
                 SELECT m.role, h.time_zone FROM house_membership m JOIN house h ON h.id = m.house_id
                 WHERE m.house_id = :house AND m.user_id = :actor
@@ -130,7 +139,7 @@ class CalendarService {
         throw CalendarProblem.forbidden();
     }
 
-    private Event find(UUID house, UUID id) {
+    Event find(UUID house, UUID id) {
         return jdbc.sql(SELECT + " WHERE e.house_id = :house AND e.id = :id")
                 .param("house", house).param("id", id).query(CalendarService::event).optional()
                 .orElseThrow(CalendarProblem::unavailable);
@@ -153,7 +162,7 @@ class CalendarService {
         if (count != participants.size()) throw CalendarProblem.invalid("Selecione participantes com vínculo ativo na casa.");
     }
 
-    private void changed(UUID house, UUID actor, String previous, String current) {
+    void changed(UUID house, UUID actor, String previous, String current) {
         boolean personal = previous.equals("PERSONAL") && current.equals("PERSONAL");
         publisher.publishEvent(new CalendarChanged(house, personal ? actor : null));
     }

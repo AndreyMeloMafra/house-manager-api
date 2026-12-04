@@ -1397,6 +1397,60 @@ class InvitationSpec extends Specification {
         body(request(get(path, id).param('weekStart', '2027-01-25'), guest)).size() == 0
     }
 
+    def 'prévia iCalendar não grava e a confirmação seletiva preserva datas e evita duplicatas'() {
+        given:
+        def owner = account('criador')
+        def guest = account('visitante')
+        def id = house(owner)
+        join(owner, id, guest, 'VISITOR')
+        def path = '/api/v1/houses/{id}/calendar/imports/previews'
+        def events = '/api/v1/houses/{id}/calendar/events'
+        def session = new org.springframework.mock.web.MockHttpSession()
+        def content = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'BEGIN:VEVENT', 'UID:test-1',
+            'SUMMARY:Encontro', 'DTSTART;TZID=America/Fortaleza:20261205T100000',
+            'DTEND;TZID=America/Fortaleza:20261205T110000', 'END:VEVENT',
+            'BEGIN:VEVENT', 'UID:test-2', 'SUMMARY:Feriado', 'DTSTART;VALUE=DATE:20261206',
+            'END:VEVENT', 'BEGIN:VEVENT', 'UID:test-3', 'SUMMARY:Fora da semana',
+            'DTSTART;VALUE=DATE:20261207', 'END:VEVENT', 'BEGIN:VEVENT', 'UID:invalid', 'DTSTART;VALUE=DATE:wrong', 'END:VEVENT', 'END:VCALENDAR'].join('\r\n')
+        def file = new org.springframework.mock.web.MockMultipartFile('file','agenda.ics','text/calendar',
+                content.getBytes(java.nio.charset.StandardCharsets.UTF_8))
+
+        when:
+        def previewResult = request(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart(path, id)
+                .file(file).param('weekStart','2026-11-30').session(session).with(csrf().asHeader()), owner)
+        def preview = body(previewResult)
+        def selected = preview.candidates.get(1).id.asText()
+        def confirmation = path + '/{preview}/confirm'
+        def previewId = preview.id.asText()
+
+        then:
+        previewResult.status == 201
+        preview.source.asText() == 'ICAL'
+        preview.skipped.asInt() == 1
+        preview.candidates.size() == 2
+        preview.candidates.get(1).endsOnExclusive.asText() == '2026-12-07'
+        body(request(get(events, id).param('weekStart','2026-11-30'), owner)).size() == 0
+        calendar(post(confirmation, id, previewId).session(session), guest, [selected: [[candidateId: selected]]]).status == 403
+        calendar(post(confirmation, id, previewId), owner, [selected: [[candidateId: selected]]]).status == 404
+        calendar(post(confirmation, id, previewId).session(session), owner, [selected: [[candidateId: UUID.randomUUID()]]]).status == 400
+
+        when:
+        def result = calendar(post(confirmation, id, previewId).session(session), owner, [selected: [[candidateId: selected]]])
+        def retry = calendar(post(confirmation, id, previewId).session(session), owner,
+                [selected: [[candidateId: selected, visibility: 'HOUSEHOLD']]])
+
+        then:
+        result.status == 200
+        body(result).imported.size() == 1
+        body(result).imported.get(0).source.asText() == 'ICAL'
+        body(result).imported.get(0).visibility.asText() == 'PERSONAL'
+        body(result).imported.get(0).allDay.asBoolean()
+        retry.status == 200
+        body(retry).alreadyImportedCandidateIds.get(0).asText() == selected
+        body(request(get(events, id).param('weekStart','2026-11-30'), owner)).size() == 1
+        body(request(get(events, id).param('weekStart','2026-11-30'), guest)).size() == 0
+    }
+
     private def calendar(builder, String actor, Map data) {
         request(builder.with(csrf().asHeader()).contentType('application/json').content(JSON.writeValueAsString(data)), actor)
     }

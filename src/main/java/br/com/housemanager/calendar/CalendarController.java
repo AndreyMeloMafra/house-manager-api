@@ -21,6 +21,8 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.multipart.MultipartException;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import tools.jackson.databind.JsonNode;
 
@@ -59,6 +61,10 @@ class CalendarController {
         service.delete(user, houseId, eventId);
     }
 
+}
+
+@RestControllerAdvice(assignableTypes = {CalendarController.class, CalendarImportController.class, CalendarConnectionController.class})
+class CalendarErrors {
     @ExceptionHandler(CalendarProblem.class)
     ResponseEntity<Problem> problem(CalendarProblem failure) {
         return ResponseEntity.status(failure.status).contentType(MediaType.APPLICATION_PROBLEM_JSON)
@@ -66,7 +72,7 @@ class CalendarController {
     }
 
     @ExceptionHandler({HttpMessageNotReadableException.class, MethodArgumentTypeMismatchException.class,
-            MissingServletRequestParameterException.class})
+            MissingServletRequestParameterException.class, MultipartException.class})
     ResponseEntity<Problem> invalid() {
         return problem(CalendarProblem.invalid("Confira os dados enviados para a agenda."));
     }
