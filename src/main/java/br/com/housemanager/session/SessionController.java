@@ -26,9 +26,7 @@ class SessionController {
 
     @GetMapping("/api/v1/session")
     SessionResponse session(@AuthenticationPrincipal OidcUser user, CsrfToken csrf) {
-        UUID id = identities.findOrCreate(user.getIssuer().toString(), user.getSubject());
-        String name = user.getFullName();
-        return new SessionResponse(id, name == null || name.isBlank() ? "Usuário" : name, csrf.getToken());
+        return new SessionResponse(identities.resolve(user), UserIdentityRepository.displayName(user), csrf.getToken());
     }
 
     @PostMapping("/api/v1/session/logout")

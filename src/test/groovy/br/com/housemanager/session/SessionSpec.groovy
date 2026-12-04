@@ -2,6 +2,7 @@ package br.com.housemanager.session
 
 import br.com.housemanager.HouseManagerApplication
 import org.springframework.jdbc.core.simple.JdbcClient
+import org.springframework.security.oauth2.core.oidc.user.OidcUser
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc
 import org.springframework.boot.test.context.SpringBootTest
@@ -47,9 +48,9 @@ class SessionSpec extends Specification {
     static UserIdentityRepository stubIdentities() {
         return new UserIdentityRepository(null) {
             @Override
-            UUID findOrCreate(String issuer, String subject) {
-                assert issuer == 'https://issuer.example'
-                assert subject == 'morador'
+            UUID resolve(OidcUser user) {
+                assert user.issuer.toString() == 'https://issuer.example'
+                assert user.subject == 'morador'
                 return USER_ID
             }
         }
