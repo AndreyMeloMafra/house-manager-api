@@ -783,6 +783,49 @@ class InvitationSpec extends Specification {
             .contentType('application/json').content(JSON.writeValueAsString(payload)), actor)
     }
 
+    def 'importa somente itens válidos de compras uma vez e rejeita visitantes'() {
+        given:
+        def owner = account('compras')
+        def visitor = account('visitante')
+        def id = house(owner)
+        join(owner, id, visitor, 'VISITOR')
+        def path = '/api/v1/houses/{id}/shopping-items/imports'
+        def csv = ['Lista de compras', 'Item;Quantidade;Recorrente?;Prazo de reposição;Status de compra;Valor estimado (R$);Observações',
+            'Café;1,5;Sim;;Comprado;R$ 9,99;', 'Leite;1;Sim;0;A comprar;;', 'Café;1,5;Sim;;Comprado;R$ 9,99;', 'Arroz;;Não;;A comprar;;'].join('\n')
+        def file = new org.springframework.mock.web.MockMultipartFile('file', 'compras.csv', 'text/csv', csv.getBytes('UTF-8'))
+        def form = org.springframework.test.web.servlet.request.MockMvcRequestBuilders.&multipart
+        def session = new org.springframework.mock.web.MockHttpSession()
+
+        when:
+        def preview = request(form(path, id).file(file).param('defaultDays', '7').session(session).with(csrf().asHeader()), owner)
+        def data = body(preview)
+
+        then:
+        preview.status == 200
+        data.valid.asInt() == 2
+        data.rejected.asInt() == 1
+        data.ignored.asInt() == 1
+        data.rows[1].line.asInt() == 4
+        data.rows[1].field.asText() == 'prazo de reposição'
+        request(form(path, id).file(file).with(csrf().asHeader()), visitor).status == 403
+        body(request(get('/api/v1/houses/{id}/shopping-items', id), owner)).size() == 0
+
+        when:
+        def confirm = { request(post(path + '/{preview}/confirm', id, data.id.asText()).session(session).with(csrf().asHeader()), owner) }
+        def imported = confirm()
+        def repeated = confirm()
+        def items = body(request(get('/api/v1/houses/{id}/shopping-items', id), owner))
+
+        then:
+        imported.status == 200
+        body(imported).imported.asInt() == 2
+        body(repeated) == body(imported)
+        items.size() == 2
+        items.find { it.name.asText() == 'Café' }.replenishmentDays.asInt() == 7
+        items.find { it.name.asText() == 'Café' }.status.asText() == 'PURCHASED'
+        !items.find { it.name.asText() == 'Arroz' }.recurring.asBoolean()
+    }
+
     def 'planeja recorrência e orçamento e protege comprovantes e importação'() {
         given:
         def owner = account('financeiro')

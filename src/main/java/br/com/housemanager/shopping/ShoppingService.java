@@ -176,6 +176,10 @@ class ShoppingService {
                 WHERE h.id = :house AND m.user_id = :user FOR UPDATE OF h
                 """).param("house", houseId).param("user", user).query(UUID.class).optional()
                 .orElseThrow(ShoppingProblem::unavailable);
+        checkWrite(houseId, user);
+    }
+
+    void checkWrite(UUID houseId, UUID user) {
         String role = role(houseId, user);
         if (!role.equals("RESIDENT") && !role.equals("CREATOR_RESIDENT")) throw ShoppingProblem.forbidden();
     }
