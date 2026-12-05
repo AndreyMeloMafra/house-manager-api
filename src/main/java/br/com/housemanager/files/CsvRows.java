@@ -23,7 +23,7 @@ public final class CsvRows {
         try {
             String csv = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(file.getBytes())).toString();
             if (csv.startsWith("\uFEFF")) csv = csv.substring(1);
-            char delimiter = csv.lines().findFirst().orElse("").contains(";") ? ';' : ',';
+            char delimiter = csv.lines().filter(line -> line.contains(";") || line.contains(",")).findFirst().orElse("").contains(";") ? ';' : ',';
             return parse(csv.replace("\r\n", "\n").replace('\r', '\n'), delimiter);
         } catch (IOException failure) {
             throw new IllegalArgumentException("Salve o arquivo CSV com codificação UTF-8.");
