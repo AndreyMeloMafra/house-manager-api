@@ -101,13 +101,14 @@ class FinancePlanning {
                 : ExpenseInput.date(body.path("endsOn"), "Informe um fim válido.");
         if (ends != null && ends.isBefore(starts)) throw FinanceProblem.invalid("O fim não pode ser anterior ao início.");
         ExpenseInput.parse(draft, null);
+        ObjectNode template = draft.deepCopy().put("tags", tags(body));
         UUID id = UUID.randomUUID();
         jdbc.sql("""
                 INSERT INTO finance_series(id,house_id,frequency,starts_on,ends_on,draft)
                 VALUES(:id,:house,:frequency,:start,:end,CAST(:draft AS jsonb))
                 """).param("id", id).param("house", house).param("frequency", frequency).param("start", starts)
-                .param("end", ends).param("draft", draft.toString()).update();
-        insertOccurrence(user, house, id, starts, draft);
+                .param("end", ends).param("draft", template.toString()).update();
+        insertOccurrence(user, house, id, starts, template);
         return id;
     }
 
@@ -117,7 +118,7 @@ class FinancePlanning {
         if (until.isAfter(LocalDate.now(zone).plusYears(1))) throw FinanceProblem.invalid("Gere datas até um ano à frente.");
         var series = jdbc.sql("""
                 SELECT frequency, starts_on, ends_on, draft::text AS draft FROM finance_series
-                WHERE house_id=:house AND id=:id
+                WHERE house_id=:house AND id=:id FOR UPDATE
                 """).param("house", house).param("id", id).query(StoredSeries.class).optional().orElseThrow(FinanceProblem::unavailable);
         ObjectNode draft = (ObjectNode) JSON.readTree(series.draft());
         int created = 0;
@@ -133,14 +134,18 @@ class FinancePlanning {
         boolean exists = jdbc.sql("SELECT EXISTS(SELECT 1 FROM finance_expense WHERE series_id=:series AND series_date=:date)")
                 .param("series", series).param("date", date).query(Boolean.class).single();
         if (exists) return false;
-        var saved = finance.create(user, house, draft.deepCopy().put("dueOn", date.toString()));
-        jdbc.sql("UPDATE finance_expense SET series_id=:series,series_date=:date WHERE house_id=:house AND id=:id")
-                .param("series", series).param("date", date).param("house", house).param("id", saved.id()).update();
+        ObjectNode occurrence = draft.deepCopy().put("dueOn", date.toString());
+        String tags = tags(occurrence);
+        occurrence.remove("tags");
+        var saved = finance.create(user, house, occurrence);
+        jdbc.sql("UPDATE finance_expense SET series_id=:series,series_date=:date,tags=:tags WHERE house_id=:house AND id=:id")
+                .param("series", series).param("date", date).param("tags", tags).param("house", house).param("id", saved.id()).update();
         return true;
     }
 
+    @Transactional
     void setBudget(OidcUser user, UUID house, String month, JsonNode body) {
-        finance.authorize(house, identities.resolve(user), false);
+        finance.authorize(house, identities.resolve(user), true);
         LocalDate at = month(month).atDay(1);
         var amount = body.path("limitMinor");
         if (!amount.isIntegralNumber() || !amount.canConvertToLong() || amount.asLong() < 0) throw FinanceProblem.invalid("Informe um limite válido.");
@@ -152,6 +157,7 @@ class FinancePlanning {
                 """).param("house", house).param("month", at).param("category", category).param("amount", amount.asLong()).update();
     }
 
+    @Transactional(isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
     List<MonthReport> evolution(OidcUser user, UUID house, String from, String to, String category, String kind) {
         finance.authorize(house, identities.resolve(user), false);
         YearMonth first = month(from);
@@ -162,13 +168,13 @@ class FinancePlanning {
         for (long index = 0; index <= months; index++) {
             YearMonth period = first.plusMonths(index);
             var entries = finance.list(user, house, period.toString()).items();
-            var filtered = entries.stream().filter(item -> (category.isBlank() || item.category().equalsIgnoreCase(category))
-                    && (kind.isBlank() || item.kind().equals(kind))).toList();
+            var filtered = entries.stream().filter(item -> (category == null || category.isBlank() || item.category().equalsIgnoreCase(category))
+                    && (kind == null || kind.isBlank() || item.kind().equals(kind))).toList();
             var totals = jdbc.sql("""
                     SELECT category, limit_minor FROM finance_budget WHERE house_id=:house AND month_start=:month
                     ORDER BY category
                     """).param("house", house).param("month", period.atDay(1)).query(BudgetLimit.class).list();
-            var budgets = totals.stream().filter(limit -> category.isBlank() || limit.category().equalsIgnoreCase(category))
+            var budgets = totals.stream().filter(limit -> category == null || category.isBlank() || limit.category().isEmpty() || limit.category().equalsIgnoreCase(category))
                     .map(limit -> {
                         var matches = entries.stream().filter(item -> limit.category().isEmpty() || item.category().equalsIgnoreCase(limit.category())).toList();
                         var paid = sum(matches.stream().filter(item -> item.paidOn() != null).toList());
@@ -177,9 +183,9 @@ class FinancePlanning {
                                 java.math.BigInteger.valueOf(limit.limitMinor()).subtract(paid).subtract(committed));
                     }).toList();
             var paid = sum(filtered.stream().filter(item -> item.paidOn() != null).toList());
-            var allocation = summary.read(user, house, period.toString());
+            var allocation = summary.summarizeMonth(house, period.toString(), filtered);
             report.add(new MonthReport(period.toString(), sum(filtered), paid, allocation.allocationStatus(),
-                    allocation.allocations(), budgets));
+                    allocation.allocationPendingReason(), allocation.allocations(), budgets));
         }
         return report;
     }
@@ -213,7 +219,7 @@ class FinancePlanning {
     record Budget(String category, long limitMinor, java.math.BigInteger realizedMinor, java.math.BigInteger committedMinor,
             java.math.BigInteger remainingMinor) {}
     record MonthReport(String month, java.math.BigInteger expensesMinor, java.math.BigInteger paidMinor,
-            String allocationStatus, List<FinanceSummaryService.Allocation> allocations, List<Budget> budgets) {}
+            String allocationStatus, String allocationPendingReason, List<FinanceSummaryService.Allocation> allocations, List<Budget> budgets) {}
     record StoredSeries(String frequency, LocalDate startsOn, LocalDate endsOn, String draft) {}
     record Series(UUID id, String frequency, LocalDate startsOn, LocalDate endsOn, String description) {}
 }

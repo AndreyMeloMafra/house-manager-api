@@ -783,6 +783,99 @@ class InvitationSpec extends Specification {
             .contentType('application/json').content(JSON.writeValueAsString(payload)), actor)
     }
 
+    def 'planeja recorrência e orçamento e protege comprovantes e importação'() {
+        given:
+        def owner = account('financeiro')
+        def visitor = account('visitante')
+        def id = house(owner)
+        join(owner, id, visitor, 'VISITOR')
+        def date = java.time.LocalDate.now().plusDays(2)
+        def month = date.toString().take(7)
+        def actor = body(request(get('/api/v1/session'), owner)).userId.asText()
+        def base = '/api/v1/houses/{id}/finance'
+        def draft = [description: 'Internet', category: 'Moradia', kind: 'FIXED', amountMinor: 10000,
+            responsibleId: actor, shared: true]
+
+        when:
+        def seriesResponse = expense(post(base + '/planning/series', id), owner,
+            [expense: draft, startsOn: date.toString(), frequency: 'WEEKLY', tags: 'mensal'])
+        def seriesId = body(seriesResponse).id.asText()
+        def target = base + '/planning/series/{series}/generate'
+        def generate = { expense(post(target, id, seriesId).param('until', date.plusWeeks(1).toString()), owner, [:]) }
+        def initial = generate()
+        def repeated = generate()
+        def expenses = body(request(get(base + '/expenses', id), owner))
+        def expenseId = expenses[0].id.asText()
+
+        then:
+        seriesResponse.status == 201
+        body(initial).created.asInt() == 1
+        body(repeated).created.asInt() == 0
+        expenses.size() == 2
+        expenses[0].tags.asText() == 'mensal'
+
+        when:
+        def budget = expense(put(base + '/planning/budget/{month}', id, month), owner, [limitMinor: 50000])
+        def reportPath = base + '/planning/evolution'
+        def report = request(get(reportPath, id).param('from', month).param('to', month).param('kind', 'FIXED'), owner)
+        def reportMonth = body(report)[0]
+
+        then:
+        budget.status == 204
+        report.status == 200
+        reportMonth.expensesMinor.asLong() >= 10000
+        reportMonth.allocationStatus.asText() == 'PENDING'
+        reportMonth.budgets[0].remainingMinor.asLong() == 50000 - reportMonth.expensesMinor.asLong()
+        request(get(reportPath, id).param('from', month).param('to', month), visitor).status == 403
+
+        when:
+        def receiptPath = base + '/expenses/{expense}/receipts'
+        def multipart = org.springframework.test.web.servlet.request.MockMvcRequestBuilders.&multipart
+        def pdf = '%PDF-1.4'.getBytes('UTF-8')
+        def attachment = new org.springframework.mock.web.MockMultipartFile('file', 'recibo.pdf', 'application/pdf', pdf)
+        def upload = request(multipart(receiptPath, id, expenseId).file(attachment).with(csrf().asHeader()), owner)
+        def receiptId = body(upload).id.asText()
+        def download = request(get(receiptPath + '/{receipt}', id, expenseId, receiptId), owner)
+
+        then:
+        upload.status == 201
+        download.status == 200
+        download.getHeader('Cache-Control') == 'no-store'
+        download.contentAsByteArray.toList() == pdf.toList()
+        request(get(receiptPath + '/{receipt}', id, expenseId, receiptId), visitor).status == 403
+
+        when:
+        def csv = ['descrição;tipo;categoria;valor;vencimento;compartilhada;responsável;Parte · Variável;Parte · Variável',
+            'Compras;variável;Alimentação;10,50;;sim;' + actor + ';–;–',
+            'Erro;variável;Moradia;inválido;;não;' + actor + ';–;–',
+            'Compras;variável;Alimentação;10,50;;sim;' + actor + ';–;–'].join('\n')
+        def file = new org.springframework.mock.web.MockMultipartFile('file', 'custos.csv', 'text/csv', csv.getBytes('UTF-8'))
+        def session = new org.springframework.mock.web.MockHttpSession()
+        def importPath = base + '/imports'
+        def preview = request(multipart(importPath, id).file(file).session(session).with(csrf().asHeader()), owner)
+        def previewBody = body(preview)
+        def confirm = { request(post(importPath + '/{preview}/confirm', id, previewBody.id.asText())
+            .session(session).with(csrf().asHeader()), owner) }
+
+        then:
+        preview.status == 200
+        previewBody.valid.asInt() == 1
+        previewBody.rejected.asInt() == 1
+        previewBody.ignored.asInt() == 1
+        previewBody.rows[1].line.asInt() == 3
+        previewBody.rows[1].field.asText() == 'valor'
+
+        when:
+        def imported = confirm()
+        def redelivered = confirm()
+
+        then:
+        imported.status == 200
+        body(imported).imported.asInt() == 1
+        body(redelivered) == body(imported)
+        body(request(get(base + '/expenses', id), owner)).findAll { it.description.asText() == 'Compras' }.size() == 1
+    }
+
     def 'registra e edita despesas de outro morador com auditoria e isolamento da casa'() {
         given:
         def owner = account('criador')
