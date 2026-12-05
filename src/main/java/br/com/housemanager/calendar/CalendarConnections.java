@@ -14,6 +14,7 @@ import java.util.UUID;
 
 import jakarta.servlet.http.HttpSession;
 import org.springframework.core.env.Environment;
+import org.springframework.util.StringUtils;
 import org.springframework.security.oauth2.core.oidc.user.OidcUser;
 import org.springframework.stereotype.Service;
 import org.springframework.web.util.UriComponentsBuilder;
@@ -42,7 +43,7 @@ class CalendarConnections {
         String state = randomValue();
         String verifier = randomValue();
         String redirect = redirect(provider);
-        session.setAttribute(PENDING, new Pending(state, verifier, provider, house, owner, Instant.now().plusSeconds(600)));
+        session.setAttribute(PENDING, new Pending(state, verifier, redirect, provider, house, owner, Instant.now().plusSeconds(600)));
         URI url = UriComponentsBuilder.fromUriString(provider.authorization)
                 .queryParam("client_id", "{client}").queryParam("redirect_uri", "{redirect}")
                 .queryParam("response_type", "code").queryParam("scope", "{scopes}").queryParam("state", state)
@@ -69,7 +70,7 @@ class CalendarConnections {
         if (code != null && !code.isBlank()) {
             try {
                 var credentials = credentials(provider);
-                var token = client.exchange(provider, credentials.id(), credentials.secret(), redirect(provider), code, pending.verifier());
+                var token = client.exchange(provider, credentials.id(), credentials.secret(), pending.redirect(), code, pending.verifier());
                 var connection = new Connection(UUID.randomUUID(), owner, provider, token.token(), Instant.now().plusSeconds(token.seconds()));
                 save(session, provider, connection);
                 connected = true;
@@ -141,7 +142,9 @@ class CalendarConnections {
     }
 
     private String redirect(Provider provider) {
-        String base = environment.getProperty("app.calendar.public-url", "http://localhost:8081");
+        String base = environment.getProperty("app.calendar.public-url");
+        if (!StringUtils.hasText(base)) base = environment.getProperty("RENDER_EXTERNAL_URL");
+        if (!StringUtils.hasText(base)) base = "http://localhost:8081";
         return UriComponentsBuilder.fromUriString(base).replacePath("/api/v1/calendar/connections/callback/" + provider)
                 .replaceQuery(null).fragment(null).build().toUriString();
     }
@@ -162,7 +165,7 @@ class CalendarConnections {
     }
 
     private record Credentials(String id, String secret) {}
-    private record Pending(String state, String verifier, Provider provider, UUID house, UUID owner, Instant expires) {}
+    private record Pending(String state, String verifier, String redirect, Provider provider, UUID house, UUID owner, Instant expires) {}
     record Authorization(URI authorizationUrl) {}
     record ConnectionView(UUID id, Provider provider, String status) {}
     record Connection(UUID id, UUID owner, Provider provider, String token, Instant expires) {}
