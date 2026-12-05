@@ -1508,6 +1508,69 @@ class InvitationSpec extends Specification {
                 .param('id', UUID.fromString(id)).query(Long).single() == 0
     }
 
+    def 'painel conta pendências atuais por casa e omite o financeiro de papéis ou casas sem acesso'() {
+        given:
+        def owner = account('criador')
+        def adult = account('morador')
+        def child = account('crianca')
+        def guest = account('visitante')
+        def id = house(owner)
+        def other = house(owner)
+        def adultId = join(owner, id, adult, 'RESIDENT')
+        join(owner, id, child, 'CHILD_RESIDENT')
+        join(owner, id, guest, 'VISITOR')
+        def endpoint = '/api/v1/houses/{id}/dashboard'
+        def expenses = '/api/v1/houses/{id}/finance/expenses'
+        def before = body(request(get(endpoint, id), owner))
+
+        when:
+        def pending = shopping(owner, id, '{"name":"Arroz","recurring":false}')
+        def repeated = shopping(owner, id, '{"name":"Sabão","recurring":true,"replenishmentDays":7}')
+        def purchased = shopping(owner, id, '{"name":"Feijão","recurring":false}')
+        jdbc.sql("UPDATE shopping_item SET status = 'PURCHASED', last_purchased_at = now() - interval '8 days', replenishes_at = now() - interval '1 hour' WHERE id = :id")
+                .param('id', UUID.fromString(body(repeated).id.asText())).update()
+        jdbc.sql("UPDATE shopping_item SET status = 'PURCHASED' WHERE id = :id")
+                .param('id', UUID.fromString(body(purchased).id.asText())).update()
+        def unassigned = task(owner, id, [title: 'Varrer'])
+        def delegated = task(owner, id, [title: 'Organizar', assigneeIds: [adultId]])
+        def completed = task(owner, id, [title: 'Concluída'])
+        jdbc.sql("UPDATE house_task SET status = 'COMPLETED' WHERE id = :id")
+                .param('id', UUID.fromString(body(completed).id.asText())).update()
+        def base = [description: 'Conta', amountMinor: 100, kind: 'FIXED', category: 'Casa', responsibleId: adultId, shared: true]
+        def withoutDue = expense(post(expenses, id), owner, base)
+        def overdue = expense(post(expenses, id), owner, base + [dueOn: '2000-01-01'])
+        def paid = expense(post(expenses, id), owner, base + [dueOn: '2000-01-01'])
+        jdbc.sql("UPDATE finance_expense SET paid_on = DATE '2000-01-01' WHERE id = :id")
+                .param('id', UUID.fromString(body(paid).id.asText())).update()
+        def counts = body(request(get(endpoint, id), adult))
+
+        then:
+        before.shoppingPending.asInt(-1) == 0
+        before.financialOverdue.asInt(-1) == 0
+        [pending, repeated, purchased, unassigned, delegated, completed, withoutDue, overdue, paid].every { it.status == 201 }
+        counts.shoppingPending.asInt() == 2
+        counts.tasksOpen.asInt() == 2
+        counts.financialPending.asInt() == 2
+        counts.financialOverdue.asInt() == 1
+        [child, guest].every { actor ->
+            def result = body(request(get(endpoint, id), actor))
+            result.tasksOpen.asInt() == 2 && !result.has('financialPending') && !result.has('financialOverdue')
+        }
+        request(get(endpoint, other), guest).status == 404
+        body(request(get(endpoint, other), owner)).tasksOpen.asInt(-1) == 0
+
+        when:
+        jdbc.sql('UPDATE house SET finance_enabled = false WHERE id = :id').param('id', UUID.fromString(id)).update()
+        def disabled = body(request(get(endpoint, id), owner))
+
+        then:
+        disabled.shoppingPending.asInt() == 2
+        !disabled.has('financialPending')
+        !disabled.has('financialOverdue')
+        !disabled.has('unavailableIndicators')
+        request(get(expenses, id), owner).status == 403
+    }
+
     private def calendar(builder, String actor, Map data) {
         request(builder.with(csrf().asHeader()).contentType('application/json').content(JSON.writeValueAsString(data)), actor)
     }

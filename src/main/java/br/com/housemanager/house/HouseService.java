@@ -101,7 +101,12 @@ class HouseService {
     }
 
     boolean canAccessFinance(UUID userId, UUID houseId) {
-        return membership(userId, houseId, false).map(HouseService::allowsEdit).orElse(false);
+        return membership(userId, houseId, false).map(HouseService::allowsEdit).orElse(false) && financeEnabled(houseId);
+    }
+
+    boolean financeEnabled(UUID houseId) {
+        return jdbc.sql("SELECT finance_enabled FROM house WHERE id = :house").param("house", houseId)
+                .query(Boolean.class).optional().orElse(false);
     }
 
     private House lockAccessibleHouse(UUID userId, UUID houseId) {

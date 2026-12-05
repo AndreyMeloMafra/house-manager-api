@@ -172,11 +172,11 @@ class FinanceService {
                     .orElseThrow(FinanceProblem::unavailable);
         }
         Membership member = jdbc.sql("""
-                SELECT m.role, h.time_zone FROM house_membership m JOIN house h ON h.id = m.house_id
+                SELECT m.role, h.time_zone, h.finance_enabled FROM house_membership m JOIN house h ON h.id = m.house_id
                 WHERE m.house_id = :house AND m.user_id = :actor
                 """).param("house", house).param("actor", actor).query(Membership.class).optional()
                 .orElseThrow(FinanceProblem::unavailable);
-        if (!member.role().equals("RESIDENT") && !member.role().equals("CREATOR_RESIDENT")) {
+        if (!member.financeEnabled() || !member.role().equals("RESIDENT") && !member.role().equals("CREATOR_RESIDENT")) {
             throw FinanceProblem.forbidden();
         }
         return ZoneId.of(member.timeZone());
@@ -219,7 +219,7 @@ class FinanceService {
 
     record ExpenseList(String timeZone, List<Expense> items) {}
 
-    record Membership(String role, String timeZone) {}
+    record Membership(String role, String timeZone, boolean financeEnabled) {}
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
     record Expense(UUID id, String description, String kind, String category, UUID responsibleId, boolean shared,
