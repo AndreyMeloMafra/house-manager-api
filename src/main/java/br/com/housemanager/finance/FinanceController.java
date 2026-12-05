@@ -1,6 +1,8 @@
 package br.com.housemanager.finance;
 
+import java.time.LocalDate;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import org.springframework.dao.DataAccessException;
@@ -31,9 +33,55 @@ class FinanceController {
 
     private final FinanceSummaryService summaries;
 
-    FinanceController(FinanceService finance, FinanceSummaryService summaries) {
+    private final FinancePlanning planning;
+
+    FinanceController(FinanceService finance, FinanceSummaryService summaries, FinancePlanning planning) {
+        this.planning = planning;
         this.finance = finance;
         this.summaries = summaries;
+    }
+
+    @PostMapping("/planning/installments")
+    List<FinanceService.Expense> installments(@AuthenticationPrincipal OidcUser user, @PathVariable UUID houseId,
+            @RequestBody JsonNode body) {
+        return planning.installments(user, houseId, body);
+    }
+
+    @DeleteMapping("/planning/installments/{groupId}/pending")
+    Map<String, Integer> cancelPending(@AuthenticationPrincipal OidcUser user, @PathVariable UUID houseId,
+            @PathVariable UUID groupId) {
+        return Map.of("removed", planning.cancelPending(user, houseId, groupId));
+    }
+
+    @GetMapping("/planning/series")
+    List<FinancePlanning.Series> series(@AuthenticationPrincipal OidcUser user, @PathVariable UUID houseId) {
+        return planning.series(user, houseId);
+    }
+
+    @PostMapping("/planning/series")
+    ResponseEntity<Map<String, UUID>> createSeries(@AuthenticationPrincipal OidcUser user, @PathVariable UUID houseId,
+            @RequestBody JsonNode body) {
+        return ResponseEntity.status(HttpStatus.CREATED).body(Map.of("id", planning.createSeries(user, houseId, body)));
+    }
+
+    @PostMapping("/planning/series/{seriesId}/generate")
+    Map<String, Integer> generate(@AuthenticationPrincipal OidcUser user, @PathVariable UUID houseId,
+            @PathVariable UUID seriesId, @RequestParam LocalDate until) {
+        return Map.of("created", planning.generate(user, houseId, seriesId, until));
+    }
+
+    @PutMapping("/planning/budget/{month}")
+    ResponseEntity<Void> setBudget(@AuthenticationPrincipal OidcUser user, @PathVariable UUID houseId,
+            @PathVariable String month, @RequestBody JsonNode body) {
+        planning.setBudget(user, houseId, month, body);
+        return ResponseEntity.noContent().build();
+    }
+
+    @GetMapping("/planning/evolution")
+    List<FinancePlanning.MonthReport> evolution(@AuthenticationPrincipal OidcUser user, @PathVariable UUID houseId,
+            @RequestParam String from, @RequestParam String to, @RequestParam(required = false) String category,
+            @RequestParam(required = false) String kind) {
+        return planning.evolution(user, houseId, from, to, category, kind);
     }
 
     @GetMapping("/expenses")

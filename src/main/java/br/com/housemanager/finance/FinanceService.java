@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 
+import br.com.housemanager.dashboard.HouseActivity;
 import br.com.housemanager.session.UserIdentityRepository;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import org.springframework.context.ApplicationEventPublisher;
@@ -23,7 +24,7 @@ import tools.jackson.databind.JsonNode;
 @Service
 class FinanceService {
     private static final String COLUMNS = """
-            id, description, kind, category, responsible_id, shared, amount_minor, due_on, paid_on
+            id, description, kind, category, responsible_id, shared, amount_minor, due_on, paid_on, tags, installment_group, installment_index, installment_count, series_id
             """;
     private final JdbcClient jdbc;
     private final UserIdentityRepository identities;
@@ -66,6 +67,7 @@ class FinanceService {
                 RETURNING
                 """ + COLUMNS).param("actor", actor);
         Expense result = fields(query, input, house, UUID.randomUUID()).query((row, index) -> map(row, today)).single();
+        HouseActivity.record(jdbc, house, actor, "FINANCE", "Criou despesa");
         events.publishEvent(new ExpenseChanged(house));
         return result;
     }
@@ -75,18 +77,30 @@ class FinanceService {
         UUID actor = identities.resolve(principal);
         LocalDate today = LocalDate.now(authorize(house, actor, true));
         Expense current = find(house, id, today);
-        ExpenseInput input = ExpenseInput.parse(body, current.input());
+        JsonNode fields = body;
+        String tags = current.tags() == null ? "" : current.tags();
+        if (body instanceof tools.jackson.databind.node.ObjectNode object && object.has("tags")) {
+            var copy = object.deepCopy();
+            tags = FinancePlanning.tags(body);
+            copy.remove("tags");
+            fields = copy;
+        }
+        ExpenseInput input = fields != null && fields.isObject() && fields.isEmpty() && body.has("tags") ? current.input() : ExpenseInput.parse(fields, current.input());
+        if (current.installmentGroup() != null && input.dueOn() == null) {
+            throw FinanceProblem.invalid("Informe o vencimento da parcela.");
+        }
         if (body.has("responsibleId") && !input.responsibleId().equals(current.responsibleId())) {
             checkResponsible(house, input.responsibleId());
         }
-        if (input.equals(current.input())) return current;
+        if (input.equals(current.input()) && Objects.equals(tags, current.tags() == null ? "" : current.tags())) return current;
         var query = jdbc.sql("""
                 UPDATE finance_expense SET description = :description, kind = :kind, category = :category,
-                    responsible_id = :responsible, shared = :shared, amount_minor = :amount, due_on = :due
+                    responsible_id = :responsible, shared = :shared, amount_minor = :amount, due_on = :due, tags = :tags
                 WHERE house_id = :house AND id = :id RETURNING
                 """ + COLUMNS);
-        Expense result = fields(query, input, house, id).query((row, index) -> map(row, today)).single();
+        Expense result = fields(query, input, house, id).param("tags", tags).query((row, index) -> map(row, today)).single();
         audit(house, id, actor, "EXPENSE_EDITED");
+        HouseActivity.record(jdbc, house, actor, "FINANCE", "Editou despesa");
         events.publishEvent(new ExpenseChanged(house));
         return result;
     }
@@ -117,6 +131,7 @@ class FinanceService {
                 UPDATE finance_expense SET paid_on = :date WHERE house_id = :house AND id = :id RETURNING
                 """ + COLUMNS).param("date", paidOn).param("house", house).param("id", current.id())
                 .query((row, index) -> map(row, today)).single();
+        HouseActivity.record(jdbc, house, actor, "FINANCE", paidOn == null ? "Desfez pagamento" : "Registrou pagamento");
         if (paidOn == null) audit(house, current.id(), actor, "PAYMENT_REVERSED");
         events.publishEvent(new ExpenseChanged(house));
         return result;
@@ -150,7 +165,7 @@ class FinanceService {
         if (changed != 0) events.publishEvent(new IncomeChanged(house, month));
     }
 
-    private Expense find(UUID house, UUID id, LocalDate today) {
+    Expense find(UUID house, UUID id, LocalDate today) {
         return jdbc.sql("SELECT " + COLUMNS + "FROM finance_expense WHERE house_id = :house AND id = :id")
                 .param("house", house).param("id", id).query((row, index) -> map(row, today))
                 .optional().orElseThrow(FinanceProblem::unavailable);
@@ -163,7 +178,7 @@ class FinanceService {
                 """).param("house", house).param("id", id).param("actor", actor).param("action", action).update();
     }
 
-    private ZoneId authorize(UUID house, UUID actor, boolean lock) {
+    ZoneId authorize(UUID house, UUID actor, boolean lock) {
         if (lock) {
             jdbc.sql("""
                     SELECT h.id FROM house h JOIN house_membership m ON m.house_id = h.id
@@ -190,7 +205,7 @@ class FinanceService {
         if (!active) throw FinanceProblem.invalid("Selecione um morador ativo desta casa.");
     }
 
-    private static YearMonth parseMonth(String value) {
+    static YearMonth parseMonth(String value) {
         if (value == null) return null;
         if (value.matches("[0-9]{4}-[0-9]{2}")) {
             try {
@@ -214,7 +229,9 @@ class FinanceService {
         String dueStatus = paid != null ? "PAID" : due == null ? "NO_DUE_DATE" : due.isBefore(today) ? "OVERDUE" : "DUE";
         return new Expense(row.getObject("id", UUID.class), row.getString("description"), row.getString("kind"),
                 row.getString("category"), row.getObject("responsible_id", UUID.class), row.getBoolean("shared"),
-                row.getLong("amount_minor"), due, paid == null ? "PENDING" : "PAID", dueStatus, paid);
+                row.getLong("amount_minor"), due, paid == null ? "PENDING" : "PAID", dueStatus, paid, (row.getString("tags").isEmpty() ? null : row.getString("tags")), row.getObject("installment_group", UUID.class),
+                row.getObject("installment_index", Integer.class), row.getObject("installment_count", Integer.class),
+                row.getObject("series_id", UUID.class));
     }
 
     record ExpenseList(String timeZone, List<Expense> items) {}
@@ -223,7 +240,8 @@ class FinanceService {
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
     record Expense(UUID id, String description, String kind, String category, UUID responsibleId, boolean shared,
-            long amountMinor, LocalDate dueOn, String paymentStatus, String dueStatus, LocalDate paidOn) {
+            long amountMinor, LocalDate dueOn, String paymentStatus, String dueStatus, LocalDate paidOn, String tags,
+            UUID installmentGroup, Integer installmentIndex, Integer installmentCount, UUID seriesId) {
         ExpenseInput input() {
             return new ExpenseInput(description, kind, category, responsibleId, shared, amountMinor, dueOn);
         }

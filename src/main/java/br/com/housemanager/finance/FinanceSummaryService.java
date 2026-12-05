@@ -30,7 +30,10 @@ class FinanceSummaryService {
 
     @Transactional(isolation = Isolation.REPEATABLE_READ)
     public Summary read(OidcUser principal, UUID house, String month) {
-        var expenses = finance.list(principal, house, month).items();
+        return summarizeMonth(house, month, finance.list(principal, house, month).items());
+    }
+
+    Summary summarizeMonth(UUID house, String month, List<FinanceService.Expense> expenses) {
         var members = jdbc.sql("""
                 SELECT m.user_id, i.amount_minor AS income_minor
                 FROM house_membership m
