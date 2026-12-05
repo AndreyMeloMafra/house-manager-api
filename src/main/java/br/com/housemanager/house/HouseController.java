@@ -41,6 +41,7 @@ class HouseController {
         HouseService.House house = houses.get(user, houseId);
         String role = houses.role(user, houseId);
         return ResponseEntity.ok().eTag(HouseService.etag(house))
+                .header("X-House-Can-Register-Maintenance", Boolean.toString(!"VISITOR".equals(role)))
                 .header("X-House-Can-Edit", Boolean.toString(HouseService.allowsEdit(role)))
                 .header("X-House-Can-Access-Finance", Boolean.toString(HouseService.allowsEdit(role) && houses.financeEnabled(houseId)))
                 .header("X-House-Can-Delete", Boolean.toString("CREATOR_RESIDENT".equals(role)))

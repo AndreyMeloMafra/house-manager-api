@@ -20,7 +20,7 @@ import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.JsonNode;
 
 @Service
-class CalendarService {
+public class CalendarService {
     private static final String SELECT = """
             SELECT e.*, ARRAY(SELECT p.user_id FROM calendar_event_participant p
                 WHERE p.event_id = e.id ORDER BY p.user_id) AS participant_ids
@@ -54,6 +54,21 @@ class CalendarService {
                 .param("until", end.atStartOfDay(zone).toOffsetDateTime()).query(CalendarService::event).list();
         return new Week(zone.getId(), events);
     }
+
+    public Today today(OidcUser principal, UUID house) {
+        UUID actor = identities.resolve(principal);
+        ZoneId zone = ZoneId.of(membership(house, actor).timeZone());
+        LocalDate date = LocalDate.now(zone);
+        var since = date.atStartOfDay(zone).toOffsetDateTime();
+        var until = date.plusDays(1).atStartOfDay(zone).toOffsetDateTime();
+        Week week = list(principal, house, date.with(java.time.temporal.TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)).toString());
+        var today = week.events().stream().filter(event -> event.allDay()
+                ? !event.startsOn().isAfter(date) && event.endsOnExclusive().isAfter(date)
+                : event.startsAt().isBefore(until) && event.endsAt().isAfter(since)).toList();
+        return new Today(date, zone.getId(), today);
+    }
+
+    public record Today(LocalDate date, String timeZone, List<Event> events) {}
 
     @Transactional
     public Event create(OidcUser principal, UUID house, JsonNode body) {
@@ -181,7 +196,7 @@ class CalendarService {
     record Week(String timeZone, List<Event> events) {}
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
-    record Event(UUID id, String title, String kind, String visibility, String status, boolean allDay, OffsetDateTime startsAt,
+    public record Event(UUID id, String title, String kind, String visibility, String status, boolean allDay, OffsetDateTime startsAt,
             OffsetDateTime endsAt, LocalDate startsOn, LocalDate endsOnExclusive, List<UUID> participantIds,
             UUID createdBy, String source, String recurrenceFrequency) {}
 }

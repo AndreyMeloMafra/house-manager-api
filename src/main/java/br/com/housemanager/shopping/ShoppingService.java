@@ -6,6 +6,7 @@ import java.time.ZoneOffset;
 import java.util.List;
 import java.util.UUID;
 
+import br.com.housemanager.dashboard.HouseActivity;
 import br.com.housemanager.session.UserIdentityRepository;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import org.springframework.context.ApplicationEventPublisher;
@@ -74,6 +75,7 @@ class ShoppingService {
                 .param("category", input.category()).param("priority", input.priority()).param("recurring", input.recurring())
                 .param("days", input.replenishmentDays()).param("amount", input.estimatedAmountMinor())
                 .param("notes", input.notes()).query(Item.class).single();
+        HouseActivity.record(jdbc, houseId, user, "SHOPPING", "Adicionou item");
         events.publishEvent(new ShoppingItemCreated(houseId, item.id(), item.version()));
         return item;
     }
@@ -128,6 +130,7 @@ class ShoppingService {
                 .param("days", next.replenishmentDays()).param("amount", next.estimatedAmountMinor())
                 .param("notes", next.notes()).param("status", next.status()).param("deadline", next.replenishesAt())
                 .param("purchased", next.lastPurchasedAt()).query(Item.class).single();
+        HouseActivity.record(jdbc, houseId, user, "SHOPPING", "Alterou item");
         events.publishEvent(new ShoppingItemUpdated(houseId, itemId, changed.version()));
         return changed;
     }
