@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 
+import br.com.housemanager.dashboard.HouseActivity;
 import br.com.housemanager.session.UserIdentityRepository;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import org.springframework.context.ApplicationEventPublisher;
@@ -72,13 +73,14 @@ class TaskService {
                 .param("room", input.room()).param("description", input.description())
                 .param("repeat", input.repeatEveryDays()).param("due", input.dueOn()).update();
         insertAssignees(house, taskId, input.assigneeIds());
+        HouseActivity.record(jdbc, house, user, "TASK", "Criou tarefa");
         events.publishEvent(new TaskCreated(house, taskId, 1));
         return find(house, taskId);
     }
 
     @Transactional
     public Task update(OidcUser principal, UUID house, UUID taskId, String version, JsonNode body) {
-        authorizeWrite(principal, house);
+        UUID user = authorizeWrite(principal, house);
         Task current = find(house, taskId);
         requireVersion(current, version);
         TaskInput input = TaskInput.patch(body, current);
@@ -97,6 +99,7 @@ class TaskService {
             insertAssignees(house, taskId, input.assigneeIds());
         }
         Task updated = find(house, taskId);
+        HouseActivity.record(jdbc, house, user, "TASK", "Editou tarefa");
         events.publishEvent(new TaskChanged(house, taskId, updated.version()));
         return updated;
     }

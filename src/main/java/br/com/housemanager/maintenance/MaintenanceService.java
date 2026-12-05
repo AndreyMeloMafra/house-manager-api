@@ -5,6 +5,7 @@ import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.UUID;
 
+import br.com.housemanager.dashboard.HouseActivity;
 import br.com.housemanager.session.UserIdentityRepository;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -50,6 +51,7 @@ class MaintenanceService {
                 VALUES (:id, :house, :actor, :title, :description, :location, :responsible, :planned, :repeat)
                 RETURNING
                 """ + COLUMNS).param("actor", actor), house, id, input);
+        HouseActivity.record(jdbc, house, actor, "MAINTENANCE", "Registrou manutenção");
         recordStatus(id, actor, null, "OPEN", null);
         enqueue(house, id, "maintenance.case.created");
         return item;
@@ -73,6 +75,7 @@ class MaintenanceService {
                     responsible_id = :responsible, planned_on = :planned, repeat_days = :repeat, status = :status
                 WHERE house_id = :house AND id = :id RETURNING
                 """ + COLUMNS).param("status", status), house, id, input);
+        HouseActivity.record(jdbc, house, actor, "MAINTENANCE", "Atualizou manutenção");
         if (!current.status().equals(status)) {
             recordStatus(id, actor, current.status(), status, MaintenanceInput.reason(body));
             if (status.equals("COMPLETED") && updated.repeatDays() != null) nextOccurrence(house, actor, updated);
