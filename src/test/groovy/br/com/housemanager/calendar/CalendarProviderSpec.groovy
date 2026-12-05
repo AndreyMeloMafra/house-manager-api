@@ -5,6 +5,7 @@ import java.time.ZoneId
 import org.springframework.core.env.Environment
 import org.springframework.http.HttpMethod
 import org.springframework.http.MediaType
+import org.springframework.mock.env.MockEnvironment
 import org.springframework.mock.web.MockHttpSession
 import org.springframework.security.oauth2.core.oidc.user.OidcUser
 import org.springframework.test.web.client.MockRestServiceServer
@@ -87,6 +88,28 @@ class CalendarProviderSpec extends Specification {
         UUID authorizeAdult(OidcUser principal, UUID house) { owner }
     }
 
+    def 'usa a origem configurada, a URL do serviço Render ou a porta local para o callback'() {
+        given:
+        def environment = new MockEnvironment()
+                .withProperty('app.calendar.google-client-id', 'client')
+                .withProperty('app.calendar.google-client-secret', 'secret')
+                .withProperty('RENDER_EXTERNAL_URL', render)
+                .withProperty('app.calendar.public-url', configured)
+        def connections = new CalendarConnections(new AdultCalendar(UUID.randomUUID()), null, environment)
+
+        expect:
+        def result = connections.start(Stub(OidcUser), UUID.randomUUID(), GOOGLE, new MockHttpSession())
+        def redirect = UriComponentsBuilder.fromUri(result.authorizationUrl()).build().queryParams.getFirst('redirect_uri')
+        java.net.URLDecoder.decode(redirect, java.nio.charset.StandardCharsets.UTF_8) ==
+                origin + '/api/v1/calendar/connections/callback/GOOGLE'
+
+        where:
+        render                                | configured                     || origin
+        ''                                    | ''                             || 'http://localhost:8081'
+        'https://app-example.onrender.com'     | ''                             || 'https://app-example.onrender.com'
+        'https://app-example.onrender.com'     | 'https://agenda.example.test/' || 'https://agenda.example.test'
+    }
+
     def 'valida o estado uma vez e desconecta a autorização sem expor o token'() {
         given:
         def user = Stub(OidcUser)
@@ -99,7 +122,7 @@ class CalendarProviderSpec extends Specification {
         server.expect(requestTo('https://oauth2.googleapis.com/token')).andExpect(method(HttpMethod.POST))
                 .andRespond(withSuccess('{"access_token":"test","expires_in":300}', MediaType.APPLICATION_JSON))
         def environment = Stub(Environment)
-        environment.getProperty('app.calendar.public-url', 'http://localhost:8081') >> 'http://localhost:8081'
+        environment.getProperty('app.calendar.public-url') >> 'http://localhost:8081'
         environment.getProperty('app.calendar.google-client-id', '') >> 'client'
         environment.getProperty('app.calendar.google-client-secret', '') >> 'secret'
         def service = new CalendarConnections(calendar, client, environment)
